@@ -115,7 +115,7 @@ jobs:
             VERSION=${{ steps.version.outputs.VERSION }}
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.3
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign container image
         env:
@@ -124,7 +124,7 @@ jobs:
           cosign sign --yes ghcr.io/${{ env.IMAGE_NAME }}@${DIGEST}
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: ghcr.io/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           artifact-name: sbom.spdx.json
