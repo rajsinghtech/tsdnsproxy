@@ -51,6 +51,12 @@ type DNSGrant struct {
 	// Retries is how many more passes over the upstreams follow a pass where
 	// every upstream failed. Nil uses -upstream-retries.
 	Retries *int `json:"retries,omitempty"`
+	// Service answers A and AAAA for the exact key with the VIPs of this
+	// Tailscale Service, for example "svc:app". Addrs are used when the
+	// service is not in the netmap. TTL is the answer TTL in seconds.
+	Service string   `json:"service,omitempty"`
+	Addrs   []string `json:"addrs,omitempty"`
+	TTL     *int     `json:"ttl,omitempty"`
 }
 
 // IPPolicy builds the translation filter for this grant.
@@ -195,9 +201,10 @@ func (p *Parser) ParseGrantsChecked(capMap tailcfg.PeerCapMap) ([]GrantConfig, [
 // FindBestMatch finds the most specific domain match for a query.
 // A static name matches only itself. A static wildcard matches one label
 // under its parent, and the parent only when apex is set.
+// A service rule matches only its own name.
 // Other domain rules match themselves and any name under them.
-// An exact static name beats a wildcard, a wildcard beats a zone of the
-// same parent, and a longer name beats a shorter one.
+// An exact static or service name beats a wildcard, a wildcard beats a zone
+// of the same parent, and a longer name beats a shorter one.
 func (p *Parser) FindBestMatch(queryDomain string, grants []GrantConfig) (string, DNSGrant, bool) {
 	queryDomain = NormalizeDomain(queryDomain)
 
@@ -305,6 +312,10 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 	hasTranslate := dnsGrant.TranslateID != nil
 	hasIPNames := dnsGrant.IPNames != nil
 	hasStatic := dnsGrant.Static != nil
+	hasService := dnsGrant.Service != ""
+	if err := validateService(NormalizeDomain(domain), dnsGrant, isPrefix, wildcard); err != nil {
+		return DNSGrant{}, err
+	}
 	if hasIPNames && isPrefix {
 		return DNSGrant{}, fmt.Errorf("ipnames cannot use CIDR key %s", domain)
 	}
@@ -352,7 +363,7 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 		if !hasFilter && !hasTranslate && !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
 			return DNSGrant{}, fmt.Errorf("empty grant for %s", domain)
 		}
-	} else if !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
+	} else if !hasIPNames && !hasStatic && !hasService && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
 		return DNSGrant{}, fmt.Errorf("empty grant for %s", domain)
 	}
 	if hasIPNames {

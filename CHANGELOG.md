@@ -6,6 +6,7 @@
 
 - The identity header names read from a trusted UI proxy are configurable. `-ui-proxy-headers` (`TSDNSPROXY_UI_PROXY_HEADERS`) picks a preset: `tailscale`, the default, reads `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`, and `caddy` reads `X-Tailscale-Login`, `X-Tailscale-Name`, and `X-Tailscale-Groups`. An unknown preset stops startup. `-ui-proxy-login-header`, `-ui-proxy-name-header`, and `-ui-proxy-groups-header` (`TSDNSPROXY_UI_PROXY_LOGIN_HEADER`, `TSDNSPROXY_UI_PROXY_NAME_HEADER`, `TSDNSPROXY_UI_PROXY_GROUPS_HEADER`) override one name each. The headers are still read only from `-ui-trusted-proxies` peers, and a request without the login header is still denied. Only the configured names are read, so the proxy must overwrite or strip client copies of them.
 - The errors for the removed `-ui-user-header`, `-ui-name-header`, and `-ui-groups-header` now point at the new flags.
+- A `service` field on a domain rule, such as `"app.example.com": {"service": "svc:app"}`, answers A and AAAA with that Tailscale Service's VIP addresses from the netmap, and follows the VIP when the netmap changes. `addrs` are fallback addresses for when the service isn't in the netmap. With neither, the query goes to the default upstreams. `ttl` defaults to `30`. The key matches only its own name and can't be combined with other answer fields. Service rules are labeled `kind="service"` in metrics, the query log, and Lookup.
 
 ## 1.2.1 - 2026-12-03
 
