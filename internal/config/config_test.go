@@ -67,7 +67,6 @@ func TestParseEnvAndFlags(t *testing.T) {
 		"TSDNSPROXY_LOG_LEVEL":      "debug",
 		"TSDNSPROXY_PEER_CACHE_TTL": "1m",
 		"TSDNSPROXY_RATE_LIMIT":     "10",
-		"TSDNSPROXY_DIAL":           "direct",
 		"TSDNSPROXY_LOG_QUERIES":    "true",
 	}
 	cfg, err := parse([]string{"-hostname", "dns", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
