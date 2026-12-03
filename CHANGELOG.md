@@ -37,6 +37,7 @@
 - `dns` or `rewrite` on a CIDR key, which do nothing there, are logged as a warning.
 - `-listen-addrs tailscale` binds every tailnet address of the node, IPv4 and IPv6. It bound only the first one, so a query to the IPv6 tailnet address got no answer. A bare IPv6 address in `-listen-addrs`, such as `fd7a:115c:a1e0::5`, now gets port 53 instead of being used without a port.
 - Hosting a Tailscale Service checks the tags the node actually has after it comes up, instead of requiring `-advertise-tags`. A node tagged by its auth key or by workload identity can now host `-service` without `-advertise-tags`, and a `svc:` entry in `-listen-addrs` on an untagged node fails at startup with a clear message instead of failing in the listener.
+- Status UI: the first click on a peer now opens its detail. Opening Queries after picking a peer no longer fills the Peer filter with an internal id that matched nothing. The Queries table fits a 1440px window, with long names wrapping and the time column showing the time of day (the full date is on hover). The Rules subtitle says the table holds ACL grants and the rules file.
 
 ## 1.2.0 - 2026-10-20
 
