@@ -54,11 +54,11 @@ type Server struct {
 	// Viewers may open the site, and Auditors may also see peers, queries,
 	// access, and Lookup for any peer. An entry containing "/" is a
 	// capability and anything else is a group. A direct viewer passes with a
-	// listed capability on its node. A proxied user passes with a listed
-	// group, or when its trusted-tag proxy node holds a listed capability.
-	// A trusted-CIDR proxy has no node: it views when no groups are listed,
-	// and needs a listed group to audit. Empty Viewers allows any identified
-	// viewer. Empty Auditors allows none.
+	// listed capability on its node. A proxied user passes only with a listed
+	// group; the trusted proxy node's own capabilities never count for it.
+	// Users of a trusted-CIDR proxy view when Viewers lists no groups.
+	// Anyone who passes Auditors may also view. Empty Viewers allows any
+	// identified viewer. Empty Auditors allows none.
 	Viewers           []string
 	Auditors          []string
 	TrustedProxyTags  []string
@@ -396,36 +396,55 @@ func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool, 
 		}
 		return Viewer{}, errors.New(reason)
 	}
-	list := s.Viewers
-	if audit {
-		list = s.Auditors
-		if len(list) == 0 {
+	var granted string
+	switch {
+	case audit:
+		if len(s.Auditors) == 0 {
 			return deny("no audit rule for this viewer")
 		}
-	}
-	if len(list) > 0 {
-		caps, groups := splitAccess(list)
-		held := ""
-		if caller != nil {
-			held = firstHeld(caller.Caps, caps)
+		held, ok := matchAccess(s.Auditors, viewer, caller, proxied, false)
+		if !ok {
+			return deny("not in the audit list")
 		}
-		switch {
-		case proxied && hasAny(viewer.Groups, groups):
-		case proxied && caller == nil && !audit && len(groups) == 0:
-			// A trusted-CIDR proxy is not a tailnet node, so capabilities
-			// cannot apply to it. With no groups listed, it may view.
-		case held != "":
-			if !proxied {
-				viewer.GrantedCap = held
-			}
-		default:
+		granted = held
+	case len(s.Viewers) > 0:
+		// An auditor may also open the pages any viewer can.
+		held, ok := matchAccess(s.Viewers, viewer, caller, proxied, true)
+		if !ok && len(s.Auditors) > 0 {
+			held, ok = matchAccess(s.Auditors, viewer, caller, proxied, false)
+		}
+		if !ok {
 			return deny("not in the access list")
 		}
+		granted = held
+	}
+	if !proxied {
+		viewer.GrantedCap = granted
 	}
 	if proxied {
 		logProxy(viewer, true)
 	}
 	return viewer, nil
+}
+
+// matchAccess reports whether the viewer passes list, and the capability that
+// passed it. A direct viewer passes on a capability its node holds. A proxied
+// user passes only on a forwarded group: the trusted proxy node's own
+// capabilities never count for the users behind it. openCIDR lets users of a
+// trusted-CIDR proxy pass when list names no groups.
+func matchAccess(list []string, viewer Viewer, caller *Caller, proxied, openCIDR bool) (string, bool) {
+	caps, groups := splitAccess(list)
+	if proxied {
+		if hasAny(viewer.Groups, groups) {
+			return "", true
+		}
+		return "", openCIDR && caller == nil && len(groups) == 0
+	}
+	if caller == nil {
+		return "", false
+	}
+	held := firstHeld(caller.Caps, caps)
+	return held, held != ""
 }
 
 // splitAccess separates capabilities, which contain "/", from group names.
