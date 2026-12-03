@@ -80,7 +80,6 @@ func refuseServer(t *testing.T, ruleUpstream, defaultUpstream string, refuse boo
 		RefuseUnmatched: refuse,
 		MaxInflight:     8,
 		QueryTimeout:    2 * time.Second,
-		DNSCache:        true,
 		AnswerCacheSize: 64,
 	}
 	t.Cleanup(func() {

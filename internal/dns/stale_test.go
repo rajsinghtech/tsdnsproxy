@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/metrics"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -215,7 +216,6 @@ func TestPrefetchRefreshesBeforeExpiry(t *testing.T) {
 	clk := newTestClock(time.Unix(1_700_000_000, 0))
 	c := newAnswerCache(8, 0, time.Hour, nil)
 	c.now = clk.now
-	c.prefetch = true
 	resolveA(t, c, 1, staleLoad([4]byte{10, 1, 2, 3}, 100))
 
 	var calls atomic.Int32
@@ -397,4 +397,20 @@ func serveBlackhole(t *testing.T) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+func TestServerCacheDefaults(t *testing.T) {
+	s := &Server{AnswerCacheSize: 16, ServeStale: time.Hour}
+	s.ensureRuntime()
+	if s.answers == nil {
+		t.Fatal("a positive cache size did not turn the cache on")
+	}
+	if s.answers.staleWait != constants.DefaultServeStaleClientTimeout || s.answers.staleFor != time.Hour {
+		t.Fatalf("staleWait %v staleFor %v", s.answers.staleWait, s.answers.staleFor)
+	}
+	off := &Server{}
+	off.ensureRuntime()
+	if off.answers != nil {
+		t.Fatal("a zero cache size left the cache on")
+	}
 }
