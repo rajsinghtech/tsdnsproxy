@@ -143,14 +143,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid cap-name: %v", err)
 	}
-	dialMode, err := backend.ParseDialMode(cfg.Dial)
-	if err != nil {
-		log.Fatal(err)
-	}
 
 	slog.Info("configuration",
-		"accept_routes", cfg.AcceptRoutes,
-		"dial", string(dialMode),
 		"log_level", cfg.LogLevel,
 		"log_queries", cfg.LogQueries,
 		"listen", cfg.ListenAddrs,
@@ -239,11 +233,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("default DNS servers: %v", err)
 	}
-	needRoutes, err := needsTailnetRoutes(cfg.AcceptRoutes, explicitDialTailnet(dialMode, cfg.DialSet), defaultServers, rules)
+	needRoutes, err := needsTailnetRoutes(defaultServers, rules)
 	if err != nil {
 		log.Fatalf("backend dial: %v", err)
 	}
-	log.Printf("using DNS servers: %v (dial=%s, tailnet-routes=%v)", defaultServers, dialMode, needRoutes)
+	log.Printf("using DNS servers: %v (tailnet-routes=%v)", defaultServers, needRoutes)
 
 	s := &tsnet.Server{
 		Dir:      cfg.StateDir,
@@ -321,13 +315,13 @@ func main() {
 	defer whoisCache.Close()
 	defer grantCache.Close()
 
-	// Bare addresses use the default dialer. An explicit tailnet:// address
-	// uses the same tsnet dialer and also accepts subnet routes.
+	// Bare addresses dial with tsnet, which reaches non-tailnet addresses over
+	// the host network. An explicit tailnet:// address also accepts subnet
+	// routes, and direct:// always uses the host network.
 	backendMgr, err := backend.NewManager(defaultServers, backend.Dialers{
 		Direct:        backend.HostDialer(),
 		Tailnet:       s,
 		TailnetRoutes: backend.NewEnsuringDialer(s, routes.Ensure),
-		Default:       dialMode,
 	}, logf(verbose))
 	if err != nil {
 		log.Fatalf("backend dial: %v", err)
@@ -557,23 +551,9 @@ func hostOrOverrideDNS(override, resolvConf string) ([]string, error) {
 	return servers, nil
 }
 
-// explicitDialTailnet reports whether the operator set -dial or
-// TSDNSPROXY_DIAL to tailnet. The built-in default does not count.
-func explicitDialTailnet(mode backend.DialMode, flagSet bool) bool {
-	if mode != backend.DialTailnet {
-		return false
-	}
-	if flagSet {
-		return true
-	}
-	_, ok := os.LookupEnv("TSDNSPROXY_DIAL")
-	return ok
-}
-
-func needsTailnetRoutes(accept, explicitDial bool, defaults []string, rules *grants.RulesFile) (bool, error) {
-	if accept || explicitDial {
-		return true, nil
-	}
+// needsTailnetRoutes reports whether a default upstream or a rules file
+// upstream uses tailnet://, which needs subnet routes from the start.
+func needsTailnetRoutes(defaults []string, rules *grants.RulesFile) (bool, error) {
 	need, err := backend.ExplicitTailnet(defaults)
 	if err != nil || need || rules == nil {
 		return need, err

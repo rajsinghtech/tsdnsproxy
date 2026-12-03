@@ -15,7 +15,7 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 		{"TSDNSPROXY_MAX_INFLIGHT", "10abc", "-max-inflight: want a whole number"},
 		{"TSDNSPROXY_UI_HISTORY", "1e3", "-ui-history"},
 		{"TSDNSPROXY_RATE_LIMIT", "ten", "-rate-limit: want a number"},
-		{"TSDNSPROXY_ACCEPT_ROUTES", "maybe", "-accept-routes: want true or false"},
+		{"TSDNSPROXY_LOG_QUERIES", "maybe", "-log-queries: want true or false"},
 		{"TSDNSPROXY_DNS_CACHE", "enabled", "-dns-cache"},
 	} {
 		env := map[string]string{tc.key: tc.value}

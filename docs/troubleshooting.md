@@ -93,7 +93,7 @@ If that prints the expected address, DNS works and the problem is the route from
 
 If the dig returns SERVFAIL, the proxy cannot reach its upstream resolver, even though the route is approved:
 
-- **Bare upstream address.** `"dns": ["10.0.0.53:53"]` with the default `-dial tailnet` dials through the tailnet without accepting subnet routes. Use `tailnet://10.0.0.53:53`, or set `-accept-routes`. When routes are turned on you see `setting RouteAll=true via EditPrefs...` in the log.
+- **Bare upstream address.** `"dns": ["10.0.0.53:53"]` dials with tsnet without accepting subnet routes. Use `tailnet://10.0.0.53:53`. When routes are turned on you see `setting RouteAll=true via EditPrefs...` in the log.
 - **No route to the resolver itself.** A 4via6 route covers IPv6 addresses only. The proxy dials `10.0.0.53` over IPv4, so it needs a plain IPv4 route such as `10.0.0.53/32`, or it must run inside the site and use `direct://`.
 - **No access grant for the proxy.** The proxy node needs a grant to the resolver on port 53, for example `src: tag:tsdnsproxy`, `dst: 10.0.0.53/32`.
 - **Backoff after earlier failures.** See [SERVFAIL](#servfail).
