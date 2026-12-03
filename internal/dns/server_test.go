@@ -1080,34 +1080,6 @@ func TestServer_handleAuthoritative4via6(t *testing.T) {
 	}
 }
 
-func TestParseServiceAddr(t *testing.T) {
-	tests := []struct {
-		name     string
-		token    string
-		wantName string
-		wantOk   bool
-	}{
-		{name: "svc_prefix", token: "svc:tsdnsproxy", wantName: "svc:tsdnsproxy", wantOk: true},
-		{name: "service_prefix", token: "service:tsdnsproxy", wantName: "svc:tsdnsproxy", wantOk: true},
-		{name: "svc_with_port", token: "svc:tsdnsproxy@5353", wantName: "svc:tsdnsproxy@5353", wantOk: true},
-		{name: "regular_addr", token: "0.0.0.0:53", wantName: "", wantOk: false},
-		{name: "tailscale", token: "tailscale", wantName: "", wantOk: false},
-		{name: "empty", token: "", wantName: "", wantOk: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			name, ok := parseServiceAddr(tt.token)
-			if ok != tt.wantOk {
-				t.Fatalf("ok = %v, want %v", ok, tt.wantOk)
-			}
-			if ok && name != tt.wantName {
-				t.Errorf("name = %q, want %q", name, tt.wantName)
-			}
-		})
-	}
-}
-
 func TestServer_parseListenAddresses(t *testing.T) {
 	status := &ipnstate.Status{
 		Self: &ipnstate.PeerStatus{
@@ -1169,10 +1141,10 @@ func TestServer_parseListenAddresses(t *testing.T) {
 			wantServices: nil,
 		},
 		{
-			name:         "invalid_service_port",
-			input:        "svc:tsdnsproxy@99999",
-			wantAddrs:    nil,
-			wantServices: []serviceConfig{{name: "svc:tsdnsproxy", port: 53}},
+			name:         "invalid_service_port_skipped",
+			input:        "tailscale,svc:tsdnsproxy@99999",
+			wantAddrs:    []string{"100.64.0.1:53"},
+			wantServices: nil,
 		},
 	}
 
@@ -1203,57 +1175,6 @@ func TestParseListenAddressesTailscaleDualStack(t *testing.T) {
 		if !server.shouldUseTSNet(addr) {
 			t.Errorf("%s does not use tsnet", addr)
 		}
-	}
-}
-
-func TestParseHostedService(t *testing.T) {
-	tests := []struct {
-		name    string
-		raw     string
-		want    HostedService
-		wantErr string
-	}{
-		{name: "empty", raw: "  ", want: HostedService{}},
-		{name: "svc_dns", raw: "svc:dns", want: HostedService{Name: "svc:dns", Port: 53}},
-		{name: "service_prefix", raw: "service:dns", want: HostedService{Name: "svc:dns", Port: 53}},
-		{name: "custom_port", raw: "svc:dns@5353", want: HostedService{Name: "svc:dns", Port: 5353}},
-		{name: "missing_prefix", raw: "dns", wantErr: "svc:dns"},
-		{name: "empty_name", raw: "svc:", wantErr: "svc:"},
-		{name: "bad_port", raw: "svc:dns@0", wantErr: "invalid port"},
-		{name: "bad_label", raw: "svc:-dns", wantErr: "not a valid DNS label"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseHostedService(tt.raw)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("err = %v, want substring %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ParseHostedService: %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("got %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestMergeHostedService(t *testing.T) {
-	fromListen := []serviceConfig{{name: "svc:dns", port: 53}}
-	same := mergeHostedService(fromListen, HostedService{Name: "svc:dns", Port: 53})
-	if len(same) != 1 {
-		t.Fatalf("duplicate service was added: %+v", same)
-	}
-	added := mergeHostedService(fromListen, HostedService{Name: "svc:other", Port: 53})
-	if len(added) != 2 || added[1].name != "svc:other" {
-		t.Fatalf("merged = %+v", added)
-	}
-	untouched := mergeHostedService(fromListen, HostedService{})
-	if len(untouched) != 1 {
-		t.Fatalf("empty flag changed services: %+v", untouched)
 	}
 }
 

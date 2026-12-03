@@ -127,12 +127,10 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.name
-        - name: TSDNSPROXY_SERVICE
-          value: svc:dns
         - name: TSDNSPROXY_ADVERTISE_TAGS
           value: tag:tsdnsproxy
         - name: TSDNSPROXY_LISTEN_ADDRS
-          value: tailscale
+          value: tailscale,svc:dns
         - name: TSDNSPROXY_HOSTNAME
           value: $(POD_NAME)
         - name: TSDNSPROXY_STATE

@@ -148,19 +148,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Log configuration for debugging
-	hostedService, err := dns.ParseHostedService(cfg.Service)
-	if err != nil {
-		log.Fatalf("service: %v", err)
-	}
-
 	slog.Info("configuration",
 		"accept_routes", cfg.AcceptRoutes,
 		"dial", string(dialMode),
 		"log_level", cfg.LogLevel,
 		"log_queries", cfg.LogQueries,
 		"listen", cfg.ListenAddrs,
-		"service", hostedService.Name,
 		"cap_name", grantParser.CapName(),
 		"rules_file", cfg.RulesFile,
 		"rules_only", cfg.RulesOnly,
@@ -366,7 +359,6 @@ func main() {
 		Rules:                   rules,
 		RulesOnly:               cfg.RulesOnly,
 		RefuseUnmatched:         cfg.RefuseUnmatched,
-		Service:                 cfg.Service,
 		QueryTimeout:            cfg.QueryTimeout,
 		MaxUDP:                  cfg.MaxUDPBytes,
 		MaxInflight:             cfg.MaxInflight,
@@ -381,7 +373,6 @@ func main() {
 		CachePrefetch:           cfg.CachePrefetch,
 		ServeStaleClientTimeout: cfg.ServeStaleClient,
 		Version:                 version,
-		Image:                   os.Getenv("TSDNSPROXY_IMAGE"),
 		Started:                 time.Now(),
 		HistoryLimit:            cfg.UIHistory,
 	}
@@ -415,7 +406,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("tailnet failed to come up: %v", err)
 	}
-	if err := dns.RequireServiceTags(cfg.ListenAddrs, hostedService, status); err != nil {
+	if err := dns.RequireServiceTags(cfg.ListenAddrs, status); err != nil {
 		log.Fatal(err)
 	}
 
@@ -528,7 +519,7 @@ func main() {
 		return true, s.Hostname
 	}
 
-	slog.Info("starting DNS server", "listen", cfg.ListenAddrs, "service", cfg.Service)
+	slog.Info("starting DNS server", "listen", cfg.ListenAddrs)
 	if err := dnsServer.RunWithAddrs(ctx, cfg.ListenAddrs, status); err != nil && ctx.Err() == nil {
 		ready.Fail()
 		slog.Error("DNS server stopped", "err", err.Error())

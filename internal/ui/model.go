@@ -7,7 +7,6 @@ import "time"
 // It never includes auth keys, state-store contents, or raw secrets.
 type Snapshot struct {
 	Version         string     `json:"version"`
-	Image           string     `json:"image"`
 	UptimeSec       int64      `json:"uptime_sec"`
 	Started         time.Time  `json:"started"`
 	CapName         string     `json:"cap_name"`

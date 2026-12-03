@@ -19,7 +19,6 @@ func (s *Server) UISnapshot() ui.Snapshot {
 	}
 	snap := ui.Snapshot{
 		Version:         s.Version,
-		Image:           s.Image,
 		CapName:         s.capName(),
 		RulesOnly:       s.RulesOnly,
 		RefuseUnmatched: s.RefuseUnmatched,
@@ -38,13 +37,16 @@ func (s *Server) UISnapshot() ui.Snapshot {
 		}
 		snap.RulesUpdated = s.Rules.Updated()
 	}
-	hosted, err := ParseHostedService(s.Service)
-	if err == nil && hosted.Name != "" {
+	s.boundMu.Lock()
+	services := append([]serviceConfig(nil), s.services...)
+	s.boundMu.Unlock()
+	if len(services) > 0 {
+		hosted := services[0]
 		state := "configured"
-		if s.listening("service", hosted.Name) {
+		if s.listening("service", hosted.name) {
 			state = "listening"
 		}
-		snap.Service = ui.Service{Name: hosted.Name, Port: int(hosted.Port), State: state}
+		snap.Service = ui.Service{Name: hosted.name, Port: int(hosted.port), State: state}
 	} else {
 		snap.Service = ui.Service{State: "not configured"}
 	}
