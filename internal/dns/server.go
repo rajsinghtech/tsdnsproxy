@@ -117,7 +117,9 @@ type Server struct {
 
 	limiter *sourceLimiter
 	answers *answerCache
-	learn   *peerBook
+	// learn is created by peers on first use.
+	learn     *peerBook
+	learnOnce sync.Once
 
 	boundMu sync.Mutex
 	bound   []boundListener
@@ -1382,10 +1384,11 @@ func (s *Server) translationTarget(ip netip.Addr, domainGrant *grants.DNSGrant, 
 	if domainGrant == nil || !ip.Is4() {
 		return 0, false
 	}
-	if s.GrantParser == nil {
-		s.GrantParser = grants.NewParser()
+	parser := s.GrantParser
+	if parser == nil {
+		parser = grants.NewParser()
 	}
-	if _, ipGrant, found := s.GrantParser.MatchPrefix(ip, configs); found {
+	if _, ipGrant, found := parser.MatchPrefix(ip, configs); found {
 		return siteIfPermitted(ip, ipGrant, true)
 	}
 	return siteIfPermitted(ip, *domainGrant, false)
