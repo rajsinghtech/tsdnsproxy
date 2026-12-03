@@ -12,6 +12,12 @@ It can:
 
 This project is built by the Tailscale community. It is not an official Tailscale product.
 
+## Guides
+
+- [Getting started](docs/getting-started.md): policy grants, split DNS, and a first `dig` from zero.
+- [Troubleshooting](docs/troubleshooting.md): common failures and the log lines that point at them.
+- [4via6 guide](docs/4via6.md): address math, prefix lengths, and what A-only and AAAA-only clients see.
+
 ## Query path
 
 1. Read the client address. On a tailnet listener, whois identifies the node. A rules file does not need whois to authorize the query. Split DNS aimed at this node's tailnet address does not use port 53: MagicDNS sends DNS-over-HTTPS to the node's PeerAPI path `/dns-query`. That request is answered here, and the peer's tailnet address is the client address.
@@ -221,7 +227,7 @@ The file is checked at startup. A bad file exits the process. `SIGHUP`, or repla
 - `static`: answer the name from configured A and AAAA records. See below.
 - `zone`: forward a whole zone and handle each answer. See below.
 
-Domain rules match themselves and any name under them. The longest match wins. A `static` key matches only the name it writes, or one label under a wildcard. An exact static name beats a wildcard, and a longer name beats a shorter one. A key that is a CIDR matches the resolved address. The longest matching prefix overrides the domain rule for that address. A prefix rule with `translateid` omitted or `0` leaves the address unchanged.
+Domain rules match themselves and any name under them. The longest match wins. A `static` key matches only the name it writes, or one label under a wildcard. An exact static name beats a wildcard, and a longer name beats a shorter one. A key that is a CIDR matches the resolved address. The longest matching prefix overrides the domain rule for that address. A prefix rule with `translateid` omitted or `0` leaves the address unchanged. CIDR keys are only checked when the domain rule translates (`translateid` 1 through 65535, or `zone`). See [docs/4via6.md](docs/4via6.md#cidr-keys).
 
 Addresses in `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255/32`, and `100.64.0.0/10` are not translated unless `allowips` covers them. An excluded A answer is returned unchanged, and the AAAA answer is empty. The same filter drops A records from a `static` rule.
 
