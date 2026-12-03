@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseDefaults(t *testing.T) {
-	cfg, err := Parse(nil, func(string) string { return "" })
+	cfg, err := parse(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestParseUpstreamAndStale(t *testing.T) {
 		"TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT": "0",
 		"TSDNSPROXY_CACHE_PREFETCH":             "true",
 	}
-	cfg, err := Parse([]string{"-upstream-retries", "0"}, func(k string) string { return env[k] })
+	cfg, err := parse([]string{"-upstream-retries", "0"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestParseUpstreamAndStale(t *testing.T) {
 	if cfg.ServeStale != 24*time.Hour || cfg.ServeStaleClient != 0 || !cfg.CachePrefetch {
 		t.Fatalf("stale %+v", cfg)
 	}
-	if cfg, err := Parse([]string{"-serve-stale", "0"}, nil); err != nil || cfg.ServeStale != 0 {
+	if cfg, err := parse([]string{"-serve-stale", "0"}, nil); err != nil || cfg.ServeStale != 0 {
 		t.Fatalf("serve-stale off: %v %v", cfg.ServeStale, err)
 	}
 }
@@ -80,7 +80,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 
 		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
-	cfg, err := Parse([]string{"-hostname", "dns", "-dial", "tailnet", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
+	cfg, err := parse([]string{"-hostname", "dns", "-dial", "tailnet", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
 		return env[k]
 	})
 	if err != nil {
@@ -134,14 +134,14 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-serve-stale-client-timeout", "-1s"},
 	}
 	for _, args := range cases {
-		if _, err := Parse(args, nil); err == nil {
+		if _, err := parse(args, nil); err == nil {
 			t.Fatalf("args %s was accepted", strings.Join(args, " "))
 		}
 	}
 }
 
 func TestParseDNSCacheDisabled(t *testing.T) {
-	cfg, err := Parse(nil, func(k string) string {
+	cfg, err := parse(nil, func(k string) string {
 		if k == "TSDNSPROXY_DNS_CACHE" {
 			return "false"
 		}
@@ -156,14 +156,14 @@ func TestParseDNSCacheDisabled(t *testing.T) {
 	if cfg.DNSCache || cfg.AnswerCacheSize != 0 {
 		t.Fatalf("%+v", cfg)
 	}
-	off, err := Parse([]string{"-dns-cache=false", "-cache-size", "10"}, nil)
+	off, err := parse([]string{"-dns-cache=false", "-cache-size", "10"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if off.DNSCache || off.AnswerCacheSize != 10 {
 		t.Fatalf("%+v", off)
 	}
-	uiOff, err := Parse([]string{"-ui-addr", "-"}, nil)
+	uiOff, err := parse([]string{"-ui-addr", "-"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestParseDNSCacheDisabled(t *testing.T) {
 }
 
 func TestParseUIProxyFlags(t *testing.T) {
-	cfg, err := Parse(nil, func(k string) string {
+	cfg, err := parse(nil, func(k string) string {
 		switch k {
 		case "TSDNSPROXY_UI_TRUSTED_PROXY_TAGS":
 			return "tag:proxy, tag:proxy"
@@ -199,14 +199,14 @@ func TestParseUIProxyFlags(t *testing.T) {
 	if cfg.UIUserHeader != "X-User" || cfg.UINameHeader != "Tailscale-User-Name" {
 		t.Fatalf("headers %+v", cfg)
 	}
-	local, err := Parse([]string{"-ui-local-addr", "0.0.0.0:8081", "-ui-trusted-proxy-cidrs", "192.0.2.0/24, 10.0.0.0/8, 10.0.0.0/8"}, nil)
+	local, err := parse([]string{"-ui-local-addr", "0.0.0.0:8081", "-ui-trusted-proxy-cidrs", "192.0.2.0/24, 10.0.0.0/8, 10.0.0.0/8"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if local.UILocalAddr != "0.0.0.0:8081" || len(local.UITrustedProxyCIDRs) != 2 {
 		t.Fatalf("local %+v", local)
 	}
-	flagged, err := Parse([]string{"-ui-groups", "dns-admins", "-ui-trusted-proxy-tags", "tag:edge"}, func(k string) string {
+	flagged, err := parse([]string{"-ui-groups", "dns-admins", "-ui-trusted-proxy-tags", "tag:edge"}, func(k string) string {
 		if k == "TSDNSPROXY_UI_GROUPS" {
 			return "dns-readers"
 		}
@@ -234,7 +234,7 @@ func TestParseWorkloadIdentity(t *testing.T) {
 		"TS_CLIENT_ID":            "Tabc-kdef?preauthorized=true",
 		"TSDNSPROXY_SPIFFE_AGENT": "spiffe-agent.example.svc:8443",
 	}
-	cfg, err := Parse(nil, func(k string) string { return env[k] })
+	cfg, err := parse(nil, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,21 +257,21 @@ func TestParseWorkloadIdentityRejects(t *testing.T) {
 		{"-client-id", "T1-k1", "-id-token", "x", "-auth-key", "tskey-x"},
 		{"-client-id", "T1-k1", "-id-token", "x", "-id-token-audience", "aud"},
 	} {
-		if _, err := Parse(args, nil); err == nil {
+		if _, err := parse(args, nil); err == nil {
 			t.Errorf("Parse(%q) accepted", args)
 		}
 	}
 }
 
 func TestParseRefuseUnmatched(t *testing.T) {
-	cfg, err := Parse(nil, func(string) string { return "" })
+	cfg, err := parse(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.RefuseUnmatched {
 		t.Fatal("refuse-unmatched is on by default")
 	}
-	cfg, err = Parse(nil, func(k string) string {
+	cfg, err = parse(nil, func(k string) string {
 		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
 			return "true"
 		}
@@ -280,7 +280,7 @@ func TestParseRefuseUnmatched(t *testing.T) {
 	if err != nil || !cfg.RefuseUnmatched {
 		t.Fatalf("env: %v %+v", err, cfg.RefuseUnmatched)
 	}
-	cfg, err = Parse([]string{"-refuse-unmatched=false"}, func(k string) string {
+	cfg, err = parse([]string{"-refuse-unmatched=false"}, func(k string) string {
 		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
 			return "true"
 		}
@@ -288,5 +288,25 @@ func TestParseRefuseUnmatched(t *testing.T) {
 	})
 	if err != nil || cfg.RefuseUnmatched {
 		t.Fatalf("flag over env: %v %+v", err, cfg.RefuseUnmatched)
+	}
+}
+
+func TestParseRejectsStartupErrors(t *testing.T) {
+	if _, err := Parse(nil, nil); err == nil || !strings.Contains(err.Error(), "auth-key or client-id is required") {
+		t.Fatalf("no credentials: %v", err)
+	}
+	for _, args := range [][]string{
+		{"-cap-name", "not a cap"},
+		{"-cap-name", " "},
+		{"-dial", "carrier-pigeon"},
+		{"-rules-only"},
+	} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted", args)
+		}
+	}
+	cfg, err := parse([]string{"-cap-name", " example.com/cap/dns "}, nil)
+	if err != nil || cfg.CapName != "example.com/cap/dns" {
+		t.Fatalf("cap-name trim: %q %v", cfg.CapName, err)
 	}
 }

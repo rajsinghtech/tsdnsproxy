@@ -3,6 +3,7 @@ package dns
 import (
 	"fmt"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -11,9 +12,7 @@ const (
 	dnsHeaderSize = 12
 	// minUDPPayload is the size a client accepts when it sends no EDNS OPT.
 	minUDPPayload = 512
-	// defaultMaxUDP is the largest UDP response we will send unless configured.
-	// 1232 stays under typical internet MTU once IP and UDP headers are counted.
-	defaultMaxUDP = 1232
+	defaultMaxUDP = constants.DefaultMaxUDP
 )
 
 // clientUDPLimit is how many bytes the client can accept.
