@@ -35,6 +35,9 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.UILocalAddr != "" || cfg.UITrustedProxyCIDRs != nil {
 		t.Fatalf("local ui defaults %+v", cfg)
 	}
+	if cfg.MetricsRuleLimit != 100 || cfg.MetricsCallerWindow != 5*time.Minute {
+		t.Fatalf("metrics defaults %+v", cfg)
+	}
 }
 
 func TestParseEnvAndFlags(t *testing.T) {
@@ -44,8 +47,10 @@ func TestParseEnvAndFlags(t *testing.T) {
 		"TSDNSPROXY_CACHE_TTL":  "1m",
 		"TSDNSPROXY_RATE_LIMIT": "10",
 		"TSDNSPROXY_DIAL":       "direct",
+
+		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
-	cfg, err := Parse([]string{"-hostname", "dns", "-dial", "tailnet", "-max-inflight", "8"}, func(k string) string {
+	cfg, err := Parse([]string{"-hostname", "dns", "-dial", "tailnet", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
 		return env[k]
 	})
 	if err != nil {
@@ -56,6 +61,9 @@ func TestParseEnvAndFlags(t *testing.T) {
 	}
 	if cfg.LogLevel != "debug" || cfg.CacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
 		t.Fatalf("%+v", cfg)
+	}
+	if cfg.MetricsRuleLimit != 20 || cfg.MetricsCallerWindow != time.Minute {
+		t.Fatalf("metrics %+v", cfg)
 	}
 }
 
@@ -85,6 +93,8 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-ui-local-addr", "127.0.0.1:8081"},
 		{"-ui-trusted-proxy-cidrs", "not-a-cidr"},
 		{"-ui-trusted-proxy-cidrs", "10.0.0.0/99"},
+		{"-metrics-rule-limit", "0"},
+		{"-metrics-caller-window", "0"},
 	}
 	for _, args := range cases {
 		if _, err := Parse(args, nil); err == nil {

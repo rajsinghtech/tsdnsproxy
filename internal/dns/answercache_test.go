@@ -284,7 +284,7 @@ func TestAnswerCacheServfailIsShort(t *testing.T) {
 }
 
 func TestAnswerCacheEvictsLRU(t *testing.T) {
-	m := metrics.New()
+	m := metrics.New(metrics.Options{})
 	c := newAnswerCache(1, 0, time.Hour, m)
 	for i, name := range []string{"a.example.internal.", "b.example.internal."} {
 		q := qmsg(1, name)
