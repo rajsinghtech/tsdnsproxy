@@ -116,12 +116,10 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-upstream-timeout` | `TSDNSPROXY_UPSTREAM_TIMEOUT` | `2s` |
 | `-upstream-retries` | `TSDNSPROXY_UPSTREAM_RETRIES` | `1` |
 | `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
-| `-max-message-bytes` | `TSDNSPROXY_MAX_MESSAGE_BYTES` | `65535` |
 | `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
 | `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `0` (off) |
 | `-rate-burst` | `TSDNSPROXY_RATE_BURST` | `50` |
 | `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
-| `-metrics-caller-window` | `TSDNSPROXY_METRICS_CALLER_WINDOW` | `5m` |
 
 `-state kube:secret-name` stores node state in that Kubernetes Secret. `arn:` selects AWS SSM.
 
@@ -418,7 +416,7 @@ Each client query that reaches rule matching is counted under the rule that answ
 | `tsdnsproxy_rule_nxdomain_total` | counter | NXDOMAIN answers under the rule. |
 | `tsdnsproxy_rule_upstream_errors_total` | counter | Upstream asks where every upstream failed on every retry pass. |
 | `tsdnsproxy_rule_upstream_duration_seconds` | histogram | Time for one upstream ask, including failures. |
-| `tsdnsproxy_callers` | gauge | Distinct client addresses that sent a query within `-metrics-caller-window`. |
+| `tsdnsproxy_callers` | gauge | Distinct client addresses that sent a query in the last 5 minutes. |
 
 The per-rule metrics have two labels:
 
