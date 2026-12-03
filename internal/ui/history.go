@@ -189,6 +189,7 @@ func redactQuery(q Query) Query {
 	q.Zone = Redact(q.Zone)
 	q.Rewrite = Redact(q.Rewrite)
 	q.Backend = Redact(q.Backend)
+	q.Upstream = Redact(q.Upstream)
 	q.Action = Redact(q.Action)
 	q.Source = Redact(q.Source)
 	for i := range q.Tags {

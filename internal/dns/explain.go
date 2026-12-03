@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/ui"
 	"golang.org/x/net/dns/dnsmessage"
@@ -44,28 +45,23 @@ func (s *Server) Explain(ctx context.Context, req ui.LookupRequest) (ui.Lookup, 
 			out.Error = err.Error()
 			return out, err
 		}
-		if brief := s.peerBrief(out.Peer); brief != nil {
-			out.Identity = brief.id
-		}
+		brief := s.peerBrief(out.Peer)
+		out.Identity = brief.id
+		out.Node = brief.node
+		out.User = brief.user
+		out.Tags = brief.tags
+		out.Origin = brief.origin
 	}
+	facts := s.describeQuery(out.Peer, qname.String(), cfgs)
+	out.Action = facts.action
 	domain, grant, ok := s.GrantParser.FindBestMatch(grants.NormalizeDomain(qname.String()), cfgs)
 	if ok {
 		out.Matched = true
-		source := "grant"
-		if brief := s.peerBrief(out.Peer); brief != nil && brief.id != "" {
-			file, _ := s.fileRules()
-			for _, rule := range displayRules(file, brief.acl, brief.origin, brief.rulesOnly) {
-				if rule.Domain == domain {
-					source = rule.Source
-					break
-				}
-			}
-		}
-		rule := ruleFrom(domain, grant, source)
+		rule := ruleFrom(domain, grant, facts.source)
 		out.Rule = &rule
-	}
-	if !req.Forward {
-		return out, nil
+		if grant.Rewrite != "" {
+			out.RewriteTo = strings.TrimSuffix(s.GrantParser.RewriteDomain(qname.String(), domain, grant.Rewrite), ".")
+		}
 	}
 	msg := &dnsmessage.Message{
 		Header: dnsmessage.Header{ID: 1, RecursionDesired: true},
@@ -75,8 +71,22 @@ func (s *Server) Explain(ctx context.Context, req ui.LookupRequest) (ui.Lookup, 
 			Class: dnsmessage.ClassINET,
 		}},
 	}
-	raw, err := s.processQuery(ctx, msg, cfgs, parsePeerIP(out.Peer))
+	src := parsePeerIP(out.Peer)
+	switch {
+	case s.answers == nil:
+		out.Cache = "off"
+	case s.answers.peek(newAnswerKey(msg, cfgs, src)):
+		out.Cache = "hit"
+	default:
+		out.Cache = "miss"
+	}
+	if !req.Forward {
+		return out, nil
+	}
+	traced, trace := backend.WithTrace(ctx)
+	raw, err := s.processQuery(traced, msg, cfgs, src)
 	out.Forwarded = true
+	out.Upstreams = trace.Upstreams()
 	if err != nil {
 		out.RCode = "SERVFAIL"
 		out.Error = err.Error()
