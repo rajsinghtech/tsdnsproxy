@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"log/slog"
 	"net/netip"
 	"strings"
 	"time"
@@ -149,16 +150,30 @@ type boundListener struct {
 	service string
 }
 
-func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode string, addr string, grants []grants.GrantConfig, cacheState string) {
-	if s == nil || s.OnQuery == nil || qname == "" {
-		return
-	}
-	zone, action, rewrite, backend, source, translate := describeMatch(s.GrantParser, grants, qname)
+// queryFacts is how one question was resolved: who asked, which rule
+// matched, and what the proxy did with it.
+type queryFacts struct {
+	node      string
+	user      string
+	tags      []string
+	origin    string
+	zone      string
+	source    string
+	action    string
+	rewrite   string
+	backend   string
+	translate *int
+	cache     string
+	upstreams []string
+}
+
+func (s *Server) describeQuery(host, qname string, cfgs []grants.GrantConfig) queryFacts {
+	zone, action, rewrite, backend, source, translate := describeMatch(s.GrantParser, cfgs, qname)
 	if zone == "" && action == "default" && s.RefuseUnmatched {
 		action, backend = "refuse", ""
 	}
-	peer := s.peerBrief(addr)
-	if file, _ := s.fileRules(); peer != nil && zone != "" {
+	peer := s.peerBrief(host)
+	if file, _ := s.fileRules(); zone != "" {
 		for _, rule := range displayRules(file, peer.acl, peer.origin, peer.rulesOnly) {
 			if rule.Domain == zone {
 				source = rule.Source
@@ -166,23 +181,66 @@ func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode string, add
 			}
 		}
 	}
+	return queryFacts{
+		node:      peer.node,
+		user:      peer.user,
+		tags:      peer.tags,
+		origin:    peer.origin,
+		zone:      zone,
+		source:    source,
+		action:    action,
+		rewrite:   rewrite,
+		backend:   backend,
+		translate: translate,
+	}
+}
+
+// attrs are the explain fields on a per-query log line.
+func (f queryFacts) attrs() []any {
+	out := []any{
+		slog.String("node", f.node),
+		slog.String("user", f.user),
+		slog.Any("tags", f.tags),
+		slog.String("origin", f.origin),
+		slog.String("zone", f.zone),
+		slog.String("source", f.source),
+		slog.String("action", f.action),
+		slog.String("backend", f.backend),
+		slog.String("cache", f.cache),
+		slog.String("upstream", strings.Join(f.upstreams, ",")),
+	}
+	if f.rewrite != "" {
+		out = append(out, slog.String("rewrite", f.rewrite))
+	}
+	if f.translate != nil {
+		out = append(out, slog.Int("translate_id", *f.translate))
+	}
+	return out
+}
+
+func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode, addr string, explain func() queryFacts) {
+	if s == nil || s.OnQuery == nil || qname == "" {
+		return
+	}
+	f := explain()
 	s.OnQuery(ui.Query{
 		Time:        start,
 		PeerIP:      addr,
-		Node:        peer.node,
-		User:        peer.user,
-		Tags:        peer.tags,
+		Node:        f.node,
+		User:        f.user,
+		Tags:        f.tags,
 		Name:        strings.TrimSuffix(qname, "."),
 		Type:        qtype,
-		Zone:        zone,
-		Source:      source,
-		Rewrite:     rewrite,
-		TranslateID: translate,
-		Action:      action,
-		Backend:     backend,
+		Zone:        f.zone,
+		Source:      f.source,
+		Rewrite:     f.rewrite,
+		TranslateID: f.translate,
+		Action:      f.action,
+		Backend:     f.backend,
+		Upstream:    strings.Join(f.upstreams, ", "),
 		RCode:       rcode,
 		LatencyMS:   time.Since(start).Milliseconds(),
-		Cache:       cacheState,
+		Cache:       f.cache,
 		Path:        via,
 	})
 }

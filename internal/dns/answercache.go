@@ -243,6 +243,18 @@ func (c *answerCache) finish(key answerKey, f *answerFlight, raw []byte, stored 
 	})
 }
 
+// peek reports whether a fresh entry exists for key. It does not count a hit,
+// change LRU order, or load.
+func (c *answerCache) peek(key answerKey) bool {
+	if c == nil || c.size < 1 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.items[key]
+	return ok && c.clock().Before(e.expires)
+}
+
 func (c *answerCache) freshLocked(key answerKey) ([]byte, time.Time, bool) {
 	e, ok := c.items[key]
 	if !ok {

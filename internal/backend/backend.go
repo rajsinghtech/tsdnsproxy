@@ -116,6 +116,7 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 			// Mark backend as healthy on success
 			m.markHealthy(backend.String())
 			m.logf("[v] backend %s succeeded", backend.String())
+			noteUpstream(ctx, backend.String())
 			return resp, nil
 		}
 

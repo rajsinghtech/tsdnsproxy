@@ -39,6 +39,7 @@ type Config struct {
 	Dial                string
 	DialSet             bool
 	LogLevel            string
+	LogQueries          bool
 	CapName             string
 	RulesFile           string
 	RulesOnly           bool
@@ -100,6 +101,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.BoolVar(&cfg.AcceptRoutes, "accept-routes", envBool(getenv, "TSDNSPROXY_ACCEPT_ROUTES"), "accept subnet routes")
 	fs.StringVar(&cfg.Dial, "dial", envOr(getenv, "TSDNSPROXY_DIAL", "tailnet"), "default backend dial mode: tailnet or direct")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
+	fs.BoolVar(&cfg.LogQueries, "log-queries", envBool(getenv, "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
 	fs.StringVar(&cfg.CapName, "cap-name", envOr(getenv, "TSDNSPROXY_CAP_NAME", grants.DefaultCapName), "capability name for DNS grants")
 	fs.StringVar(&cfg.RulesFile, "rules-file", getenv("TSDNSPROXY_RULES_FILE"), "JSON or HuJSON rules file")
 	fs.BoolVar(&cfg.RulesOnly, "rules-only", envBool(getenv, "TSDNSPROXY_RULES_ONLY"), "ignore ACL grants and use only the rules file")
