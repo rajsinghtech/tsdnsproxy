@@ -273,24 +273,11 @@ func describeMatch(parser *grants.Parser, cfgs []grants.GrantConfig, qname strin
 	if id, explicit := grant.ExplicitTranslateID(); explicit {
 		idCopy := id
 		translate = &idCopy
-		if id > 0 {
-			action = "4via6"
-		}
 	}
-	if grant.Static != nil {
-		action = "static"
-	} else if grant.IPNames != nil {
-		action = "ipnames"
-	} else if grant.Zone != nil {
-		action = "zone"
-	} else if rewrite != "" && action == "" {
-		action = "rewrite"
-	} else if action == "" {
-		action = "forward"
-	}
+	action = ruleKind(grant)
 	if len(grant.DNS) > 0 {
 		backend = strings.Join(grant.DNS, ", ")
-	} else if action != "ipnames" && action != "static" {
+	} else if action != kindIPNames && action != kindStatic {
 		backend = "default"
 	}
 	source = "grant"

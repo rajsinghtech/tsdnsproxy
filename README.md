@@ -193,7 +193,7 @@ Peers, Queries, and Access show the viewer. A proxied viewer is marked `via prox
 
 `-ui-history` is how many recent queries are kept in memory. `0` disables the log. The log records the peer, the question, the matched rule, the action, the upstream that answered, the rcode, and whether the answer cache hit. It does not record auth keys. Text matching `tskey-` is replaced with `tskey-redacted`.
 
-Lookup explains how a name resolves for a peer address: the peer's node, user, and tags, where its rules came from (`grant`, `rules`, or `default`), the matched rule, the action (`forward`, `rewrite`, `4via6`, `static`, `ipnames`, `zone`, or `default`), the rewritten name, and whether the answer cache holds an entry for that peer. It does not query an upstream server unless **Resolve upstream** is checked (`forward=1` on `/api/lookup`). Then it also shows the rcode, the answers, and which upstream answered. A dry run does not fill the cache or count a hit.
+Lookup explains how a name resolves for a peer address: the peer's node, user, and tags, where its rules came from (`grant`, `rules`, or `default`), the matched rule, the action (`forward`, `rewrite`, `4via6`, `authoritative`, `static`, `ipnames`, `zone`, or `default`), the rewritten name, and whether the answer cache holds an entry for that peer. It does not query an upstream server unless **Resolve upstream** is checked (`forward=1` on `/api/lookup`). Then it also shows the rcode, the answers, and which upstream answered. A dry run does not fill the cache or count a hit.
 
 Lookup only explains the viewer's own address unless the viewer passes an audit rule the operator set on purpose:
 
@@ -421,7 +421,7 @@ Each client query that reaches rule matching is counted under the rule that answ
 The per-rule metrics have two labels:
 
 - `rule`: the configured key that matched, for example `example.internal` or `*.apps.example.internal`. `default` means no rule matched. `other` collects every rule key after the first `-metrics-rule-limit` distinct keys.
-- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, `default`, or `refuse`. `refuse` is an unmatched name answered REFUSED under `-unmatched=refuse`.
+- `kind`: `forward`, `rewrite`, `4via6` (`translateid` 1 through 65535), `authoritative` (`translateid` 0), `zone`, `static`, `ipnames`, `default`, or `refuse`. The query log and Lookup use the same names. `refuse` is an unmatched name answered REFUSED under `-unmatched=refuse`.
 
 Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
 

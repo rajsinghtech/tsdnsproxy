@@ -1072,17 +1072,15 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 		}
 		return s.forwardQuery(ctx, query, nil, nil, dnsmessage.Name{})
 	}
-	if grant.Static != nil {
+	kind := ruleKind(grant)
+	switch kind {
+	case kindStatic:
 		return s.handleStatic(query, domain, &grant, src)
-	}
-	if grant.IPNames != nil {
+	case kindIPNames:
 		return s.handleIPNames(query, domain, &grant, src)
 	}
 	if grant.HasUpstreamPolicy() {
 		ctx = backend.WithPolicy(ctx, grant.UpstreamPolicy())
-	}
-	if grant.Zone != nil {
-		return s.handleZone(ctx, query, domain, &grant, grantConfigs)
 	}
 
 	// Omitted and negative translateid values forward the query.
@@ -1092,7 +1090,10 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 		s.Logf("rejecting grant for %s: translateid %d is outside 0-%d", domain, id, grants.MaxTranslateID)
 		return nil, fmt.Errorf("translateid %d is outside 0-%d", id, grants.MaxTranslateID)
 	}
-	if grant.Authoritative() {
+	switch kind {
+	case kindZone:
+		return s.handleZone(ctx, query, domain, &grant, grantConfigs)
+	case kindVia6, kindAuthoritative:
 		// If no DNS servers specified, the grant will use default backends from BackendManager
 		if len(grant.DNS) == 0 {
 			s.Logf("[v] authoritative domain: %s (translateID=%d, using default DNS)", domain, *grant.TranslateID)
