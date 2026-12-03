@@ -325,7 +325,7 @@ func main() {
 	// Enable RouteAll BEFORE calling Up() so subnet routes are accepted
 	// in the initial WireGuard configuration. A failure here is retried after Up.
 	if needRoutes && lc != nil {
-		log.Print("enabling accept-routes before tailnet up...")
+		log.Print("turning on subnet routes before tailnet up...")
 		if err := enableAcceptRoutes(ctx, lc); err != nil {
 			log.Printf("warning: failed to enable routes early: %v", err)
 		}
@@ -602,7 +602,8 @@ func (g *routeGate) Ensure(ctx context.Context) error {
 	return nil
 }
 
-// Enable --accept-routes to be able to route DNS traffic via subnet routes in tailnet
+// enableAcceptRoutes sets RouteAll so tailnet:// upstreams can be reached
+// through subnet routes.
 func enableAcceptRoutes(ctx context.Context, lc *local.Client) error {
 	prefs, err := lc.GetPrefs(ctx)
 	if err != nil {
