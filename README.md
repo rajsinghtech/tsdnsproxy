@@ -200,9 +200,9 @@ Everything below is detail. You don't need it to get started.
 - `allowips`, `denyips`: which IPv4 answers get translated. `denyips` wins. With `allowips` empty, everything is translated except loopback, link-local, multicast, `0.0.0.0/8`, `255.255.255.255`, and `100.64.0.0/10`, which means public addresses too. Set `allowips`.
 - `timeout`: per-attempt upstream timeout for this rule, `50ms` to `10s`.
 - `retries`: extra passes over `dns` after all upstreams failed, `0` to `5`.
-- `static`, `zone`, `ipnames`: see below.
+- `static`, `zone`, `ipnames`, `service`: see below.
 
-A domain key matches itself and everything under it. The longest match wins.
+A domain key matches itself and everything under it. The longest match wins. `static` and `service` keys are the exceptions, see below.
 
 A CIDR key like `"10.1.0.0/16": { "translateid": 2 }` picks a different site for answers inside that range. It only applies when the domain rule already translates. See [CIDR keys](docs/4via6.md#cidr-keys).
 
@@ -250,6 +250,29 @@ For a zone with both public and private names, like `example.com` where only som
 - `translateid` is required, `1` to `65535`. `zone.timeout` is `50ms` to `5s`, default `1s`.
 
 Put the rule in a grant to control who sees the private answers. Everyone else gets the public answer.
+
+### Service targets
+
+Point a name at a Tailscale Service. A and AAAA are answered with the service's VIP addresses from this node's netmap, so the record follows the VIP when it changes:
+
+```json
+{
+  "app.example.com": {
+    "service": "svc:app",
+    "addrs": ["192.0.2.10", "2001:db8::10"],
+    "ttl": 30
+  }
+}
+```
+
+- `service` looks like `svc:<name>`. The VIPs come from services this node can see and services it hosts.
+- `addrs` are optional fallback addresses for when the service isn't in the netmap. With neither, the query goes to the default upstreams.
+- `ttl` defaults to 30, `1` to `86400`. A cached answer is kept no longer than `ttl`, and is dropped when a netmap update changes any service VIP.
+- A family the service doesn't have, and any other query type, gets an empty answer.
+- The key matches only that name. No wildcard or CIDR key.
+- `service` can't be combined with `dns`, `rewrite`, `translateid`, `allowips`, `denyips`, `static`, `zone`, or `ipnames`.
+
+VIPs differ per tailnet. Run one tsdnsproxy per tailnet and each resolves `svc:app` from its own netmap.
 
 ### Encoded names
 
@@ -367,7 +390,7 @@ Metrics:
 | `tsdnsproxy_rule_upstream_duration_seconds` | upstream time per rule |
 | `tsdnsproxy_callers` | client IPs seen in the last 5 minutes, up to 10000 |
 
-The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `default`, or `refuse`.
+The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `service`, `default`, or `refuse`.
 
 ### Query logs
 

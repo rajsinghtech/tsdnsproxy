@@ -24,6 +24,7 @@ import (
 // answerKey identifies one cached response.
 // policy is a hash of the effective rules. src is set only when those rules
 // read the client address, so peers with the same rules share an entry.
+// vips is the service VIP generation when the rules hold a service rule.
 type answerKey struct {
 	name   string
 	qtype  uint16
@@ -32,6 +33,12 @@ type answerKey struct {
 	cd     bool
 	policy [32]byte
 	src    string
+	// vips is the service VIP table generation when the rules hold a
+	// service rule, so a changed VIP is not served from cache.
+	vips uint64
+	// maxAge caps how long the answer is stored. Zero applies only the
+	// cache's own bounds.
+	maxAge time.Duration
 }
 
 type answerEntry struct {
@@ -274,6 +281,9 @@ func (c *answerCache) resolve(ctx context.Context, q *dnsmessage.Message, key an
 		return nil, cacheMiss, err
 	}
 	ttl, store := retention(raw, c.minTTL, c.maxTTL, c.failTTL)
+	if key.maxAge > 0 && ttl > key.maxAge {
+		ttl = key.maxAge
+	}
 	var stored time.Time
 	if store {
 		stored = c.insert(key, raw, ttl)
@@ -362,6 +372,9 @@ func (c *answerCache) refresh(ctx context.Context, key answerKey, f *answerFligh
 		return
 	}
 	ttl, store := retention(raw, c.minTTL, c.maxTTL, c.failTTL)
+	if key.maxAge > 0 && ttl > key.maxAge {
+		ttl = key.maxAge
+	}
 	var stored time.Time
 	if store {
 		stored = c.insert(key, raw, ttl)
@@ -553,6 +566,7 @@ func canonGrant(g grants.DNSGrant) grants.DNSGrant {
 		cp.AllowSrc = sortedCopy(g.Static.AllowSrc)
 		g.Static = &cp
 	}
+	g.Addrs = append([]string(nil), g.Addrs...)
 	return g
 }
 

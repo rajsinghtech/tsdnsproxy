@@ -24,6 +24,7 @@ import (
 	"github.com/rajsinghtech/tsdnsproxy/internal/health"
 	"github.com/rajsinghtech/tsdnsproxy/internal/metrics"
 	"github.com/rajsinghtech/tsdnsproxy/internal/ui"
+	"github.com/rajsinghtech/tsdnsproxy/internal/vip"
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
@@ -115,6 +116,9 @@ type Server struct {
 
 	// services are the Tailscale Services from the listen addresses.
 	services []serviceConfig
+
+	// ServiceVIPs answers service rules from the netmap. It may be nil.
+	ServiceVIPs vip.Source
 
 	// Worker pool for handling queries
 	workerPool chan struct{}
@@ -1027,6 +1031,12 @@ func (s *Server) resolveCached(ctx context.Context, query *dnsmessage.Message, g
 		return raw, cacheMiss, err
 	}
 	key := newAnswerKey(query, grantConfigs, src)
+	if policyHasService(grantConfigs) {
+		if s.ServiceVIPs != nil {
+			key.vips = s.ServiceVIPs.Generation()
+		}
+		key.maxAge = s.serviceCacheLimit(query, grantConfigs)
+	}
 	own := cloneQuery(query)
 	raw, res, err := s.answers.resolve(ctx, query, key, func(ctx context.Context) ([]byte, error) {
 		return s.processQuery(ctx, own, grantConfigs, src)
@@ -1085,6 +1095,8 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 		return s.handleStatic(query, domain, &grant, src)
 	case kindIPNames:
 		return s.handleIPNames(query, domain, &grant, src)
+	case kindService:
+		return s.handleService(ctx, query, domain, &grant)
 	}
 	if grant.HasUpstreamPolicy() {
 		ctx = backend.WithPolicy(ctx, grant.UpstreamPolicy())

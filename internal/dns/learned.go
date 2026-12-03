@@ -189,6 +189,9 @@ func (s *Server) UIPeers() []ui.Peer {
 			Caps:   p.caps,
 		})
 	}
+	for i := range out {
+		s.describeServices(out[i].Rules)
+	}
 	return out
 }
 
@@ -327,6 +330,13 @@ func ruleFrom(domain string, grant grants.DNSGrant, source string) ui.Rule {
 		}
 		if len(rule.AllowIPs) == 0 {
 			rule.AllowIPs = append([]string(nil), grants.DefaultZonePrivate...)
+		}
+	}
+	if grant.Service != "" {
+		rule.ServiceVIP = &ui.ServiceVIP{
+			Name:  grant.Service,
+			Addrs: append([]string(nil), grant.Addrs...),
+			TTL:   int(grant.ServiceTTL()),
 		}
 	}
 	return rule

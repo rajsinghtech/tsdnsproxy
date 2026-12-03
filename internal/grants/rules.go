@@ -136,6 +136,11 @@ func cloneGrantConfig(in GrantConfig) GrantConfig {
 			n := *grant.Retries
 			grant.Retries = &n
 		}
+		grant.Addrs = append([]string(nil), grant.Addrs...)
+		if grant.TTL != nil {
+			ttl := *grant.TTL
+			grant.TTL = &ttl
+		}
 		out[key] = grant
 	}
 	return out
