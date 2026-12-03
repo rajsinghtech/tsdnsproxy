@@ -225,3 +225,31 @@ func TestParseWorkloadIdentityRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRefuseUnmatched(t *testing.T) {
+	cfg, err := Parse(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RefuseUnmatched {
+		t.Fatal("refuse-unmatched is on by default")
+	}
+	cfg, err = Parse(nil, func(k string) string {
+		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
+			return "true"
+		}
+		return ""
+	})
+	if err != nil || !cfg.RefuseUnmatched {
+		t.Fatalf("env: %v %+v", err, cfg.RefuseUnmatched)
+	}
+	cfg, err = Parse([]string{"-refuse-unmatched=false"}, func(k string) string {
+		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
+			return "true"
+		}
+		return ""
+	})
+	if err != nil || cfg.RefuseUnmatched {
+		t.Fatalf("flag over env: %v %+v", err, cfg.RefuseUnmatched)
+	}
+}
