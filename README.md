@@ -235,6 +235,8 @@ Whois still runs, and the caller is logged at `debug`. If whois fails, the file 
 
 The file is checked at startup. A bad file exits the process. `SIGHUP`, or replacing the file, reloads it. A bad reload keeps the previous rules. Rename the file into place so a reader never sees a partial document.
 
+A peer keeps its last good grant rules when a grant update fails to parse, until an update parses cleanly. `/health` and `tsdnsproxy_rules_last_good` show when last good rules are in use, and `tsdnsproxy_rules_parse_errors_total` counts failed updates.
+
 `example-acl.json` is a full ACL sample using `example.com/cap/dns`, `alice@example.com`, and `example.internal`.
 
 ### Allow-list only
@@ -402,9 +404,9 @@ Before the process can serve the name, define the Service with endpoint `tcp:53`
 
 `-http-addr` serves:
 
-- `/health`: 200 while the process should keep running, including during startup. 503 while stopping or after the DNS server fails. JSON includes `status`, `ready`, `listeners`, and tailnet state. `cap` has the capability `name`, `checked` (false until the first packet filter read), and `granted`. `rules` has `grant`, the distinct rules in grants that reach the node, and `file`, the rules in the rules file.
+- `/health`: 200 while the process should keep running, including during startup. 503 while stopping or after the DNS server fails. JSON includes `status`, `ready`, `listeners`, and tailnet state. `cap` has the capability `name`, `checked` (false until the first packet filter read), and `granted`. `rules` has `grant`, the distinct rules in grants that reach the node, and `file`, the rules in the rules file. While last good rules are served after a bad update, it also has `file_error`, or `grant_error` and `grant_error_peers`.
 - `/ready`: 200 only when a DNS listener is bound and the tailnet backend is `Running`. Otherwise 503 and the body `not ready`.
-- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions. Gauges: `tsdnsproxy_cap_info{cap_name}` is always 1, `tsdnsproxy_cap_granted` is 1 when a grant for the capability reaches the node (0 until the first check), and `tsdnsproxy_rules{source="grant"|"file"}` counts loaded rules. Per-rule metrics and the caller gauge are below.
+- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions. Gauges: `tsdnsproxy_cap_info{cap_name}` is always 1, `tsdnsproxy_cap_granted` is 1 when a grant for the capability reaches the node (0 until the first check), `tsdnsproxy_rules{source="grant"|"file"}` counts loaded rules, and `tsdnsproxy_rules_last_good{source}` shows last good rules in use after a bad update. `tsdnsproxy_rules_parse_errors_total{source}` counts rule updates that failed to parse. Per-rule metrics and the caller gauge are below.
 
 ### Per-rule metrics
 

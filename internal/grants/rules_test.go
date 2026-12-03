@@ -371,3 +371,73 @@ func keys(cfg GrantConfig) []string {
 	}
 	return out
 }
+
+func TestRulesFileBadReloadKeepsLastGood(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"example.internal": {"dns": ["10.0.0.53:53"]}}`)
+	r, err := OpenRulesFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks []string
+	r.OnError = func(err error) { hooks = append(hooks, err.Error()) }
+
+	write(`{"example.internal": {"dns": ["10.0.0.53:53"], "dnss": []}}`)
+	if _, err := r.Reload(); err == nil {
+		t.Fatal("bad reload accepted")
+	}
+	if cfg, ok := r.Current(); !ok || len(cfg["example.internal"].DNS) != 1 {
+		t.Fatalf("last good rules lost: %v %v", cfg, ok)
+	}
+	msg, at := r.LastError()
+	if !strings.Contains(msg, "dnss") || at.IsZero() {
+		t.Fatalf("LastError = %q %v", msg, at)
+	}
+	if _, err := r.Reload(); err == nil {
+		t.Fatal("bad reload accepted twice")
+	}
+	if len(hooks) != 1 {
+		t.Fatalf("OnError for the same bad contents: %d calls", len(hooks))
+	}
+	write(`{`)
+	if _, err := r.Reload(); err == nil {
+		t.Fatal("truncated file accepted")
+	}
+	if len(hooks) != 2 {
+		t.Fatalf("OnError for new bad contents: %d calls", len(hooks))
+	}
+
+	write(`{"other.internal": {"dns": ["10.0.0.54:53"]}}`)
+	if changed, err := r.Reload(); err != nil || !changed {
+		t.Fatalf("good reload: %v %v", changed, err)
+	}
+	if msg, _ := r.LastError(); msg != "" {
+		t.Fatalf("LastError after recovery = %q", msg)
+	}
+	if cfg, _ := r.Current(); len(cfg) != 1 || cfg["other.internal"].DNS[0] != "10.0.0.54:53" {
+		t.Fatalf("recovered rules = %v", cfg)
+	}
+}
+
+func TestParseGrantsCheckedReportsFailures(t *testing.T) {
+	p := NewParser()
+	cfgs, failures := p.ParseGrantsChecked(tailcfg.PeerCapMap{DefaultCapName: {
+		`{"a.example.internal": {"dns": ["10.0.0.53:53"]}, "B.example.internal.": {"dns": [""]}}`,
+		`not json`,
+	}})
+	if len(cfgs) != 1 || len(cfgs[0]) != 1 {
+		t.Fatalf("cfgs = %v", cfgs)
+	}
+	if len(failures) != 2 || failures[0].Rule != "b.example.internal" || failures[1].Rule != "" || failures[1].Index != 1 {
+		t.Fatalf("failures = %v", failures)
+	}
+	if !strings.Contains(failures[1].String(), "grant 1") {
+		t.Fatalf("String = %q", failures[1].String())
+	}
+}

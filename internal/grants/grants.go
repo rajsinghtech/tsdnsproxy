@@ -125,11 +125,33 @@ func (p *Parser) CapName() string {
 	return p.capName
 }
 
+// ParseFailure is one grant value, or one rule in it, that was dropped
+// because it did not parse or validate. Rule is empty when the whole value
+// failed.
+type ParseFailure struct {
+	Index int
+	Rule  string
+	Err   error
+}
+
+func (f ParseFailure) String() string {
+	if f.Rule == "" {
+		return fmt.Sprintf("grant %d: %v", f.Index, f.Err)
+	}
+	return fmt.Sprintf("grant %d rule %s: %v", f.Index, f.Rule, f.Err)
+}
+
 // ParseGrants extracts DNS grants for this parser's capability from capMap.
 // Entries under any other capability name are ignored.
 func (p *Parser) ParseGrants(capMap tailcfg.PeerCapMap) ([]GrantConfig, error) {
+	cfgs, _ := p.ParseGrantsChecked(capMap)
+	return cfgs, nil
+}
 
+// ParseGrantsChecked is ParseGrants that also reports what it dropped.
+func (p *Parser) ParseGrantsChecked(capMap tailcfg.PeerCapMap) ([]GrantConfig, []ParseFailure) {
 	var grantConfigs []GrantConfig
+	var failures []ParseFailure
 
 	rawMessages, exists := capMap[peercap.Cap(p.CapName())]
 	if !exists {
@@ -142,6 +164,7 @@ func (p *Parser) ParseGrants(capMap tailcfg.PeerCapMap) ([]GrantConfig, error) {
 		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
 			slog.Warn("failed to unmarshal grant", "index", i, "err", err.Error())
 			slog.Debug("raw grant", "index", i, "raw", string(raw))
+			failures = append(failures, ParseFailure{Index: i, Err: err})
 			continue
 		}
 		grant := make(GrantConfig, len(rules))
@@ -152,6 +175,7 @@ func (p *Parser) ParseGrants(capMap tailcfg.PeerCapMap) ([]GrantConfig, error) {
 			}
 			if err != nil {
 				slog.Warn("dropping invalid grant rule", "index", i, "rule", key, "err", err.Error())
+				failures = append(failures, ParseFailure{Index: i, Rule: NormalizeDomain(key), Err: err})
 				continue
 			}
 			if unknown != nil {
@@ -165,7 +189,7 @@ func (p *Parser) ParseGrants(capMap tailcfg.PeerCapMap) ([]GrantConfig, error) {
 		}
 	}
 
-	return resolveIPNamesConflicts(grantConfigs), nil
+	return resolveIPNamesConflicts(grantConfigs), failures
 }
 
 // FindBestMatch finds the most specific domain match for a query.

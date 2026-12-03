@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -179,15 +180,32 @@ func main() {
 		RulesOnly: !cfg.Grants,
 		Logger:    slog.Default(),
 	}
+	// grantErrors reads the DNS server's last good grant state once it exists.
+	var grantErrors atomic.Pointer[func() (int, string)]
+	grantParseErrors := func() (int, string) {
+		if f := grantErrors.Load(); f != nil {
+			return (*f)()
+		}
+		return 0, ""
+	}
 	ready := &health.State{Grants: func() health.GrantStatus {
 		st := grantCheck.Status()
-		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
+		fileErr, _ := rules.LastError()
+		peers, grantErr := grantParseErrors()
+		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules,
+			FileError: fileErr, GrantErrorPeers: peers, GrantError: grantErr}
 	}}
 	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit})
 	proxyMetrics.WatchGrants(func() metrics.GrantView {
 		st := grantCheck.Status()
-		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
+		fileErr, _ := rules.LastError()
+		peers, _ := grantParseErrors()
+		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules,
+			FileError: fileErr != "", GrantErrorPeers: peers}
 	})
+	if rules != nil {
+		rules.OnError = func(error) { proxyMetrics.RulesParseError("file") }
+	}
 	httpServer := health.Start(ctx, cfg.HTTPAddr, ready, proxyMetrics.Handler())
 
 	sigCh := make(chan os.Signal, 1)
@@ -364,6 +382,8 @@ func main() {
 		Started:         time.Now(),
 		HistoryLimit:    cfg.UIHistory,
 	}
+	grantErrorsFn := dnsServer.GrantParseErrors
+	grantErrors.Store(&grantErrorsFn)
 	var queryLog *ui.Ring
 	if cfg.UIHistory > 0 {
 		queryLog = ui.NewRing(cfg.UIHistory)

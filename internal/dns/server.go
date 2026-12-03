@@ -102,6 +102,8 @@ type Server struct {
 	// HistoryLimit is the configured query log size. Zero means the log is off.
 	HistoryLimit int
 
+	lastGood lastGoodGrants
+
 	limiter *sourceLimiter
 	answers *answerCache
 	// learn is created by peers on first use.
@@ -864,10 +866,15 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 		s.Logf("[v] using cached grants for %s: %d configs", identity, len(cachedGrants))
 		parsed = cachedGrants
 	} else {
-		var parseErr error
-		parsed, parseErr = s.GrantParser.ParseGrants(whois.CapMap)
-		if parseErr != nil {
-			return nil, fmt.Errorf("parse grants: %w", parseErr)
+		var failures []grants.ParseFailure
+		parsed, failures = s.GrantParser.ParseGrantsChecked(whois.CapMap)
+		if len(failures) > 0 {
+			s.Metrics.RulesParseError("grant")
+		}
+		var carried int
+		parsed, carried = s.lastGood.apply(cacheKey.Identity+"|"+cacheKey.CapName, parsed, failures)
+		if carried > 0 {
+			s.logger().Warn("grant update failed to parse; keeping last good rules", "identity", identity, "kept", carried, "err", failures[0].String())
 		}
 		s.Logf("[v] parsed %d grant configs for client %s from %s", len(parsed), identity, cacheKey.CapName)
 		s.GrantCache.Set(cacheKey, parsed)
@@ -1510,3 +1517,12 @@ func (w *tcpResponseWriter) LocalAddr() net.Addr                      { return n
 func (w *tcpResponseWriter) SetDeadline(t time.Time) error            { return nil }
 func (w *tcpResponseWriter) SetReadDeadline(t time.Time) error        { return nil }
 func (w *tcpResponseWriter) SetWriteDeadline(t time.Time) error       { return nil }
+
+// GrantParseErrors is the number of peers serving last good grant rules
+// because their current grant failed to parse, and one of the failures.
+func (s *Server) GrantParseErrors() (int, string) {
+	if s == nil {
+		return 0, ""
+	}
+	return s.lastGood.staleCount()
+}
