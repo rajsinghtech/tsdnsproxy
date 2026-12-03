@@ -81,7 +81,7 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-spiffe-agent` | `TSDNSPROXY_SPIFFE_AGENT` | empty |
 | `-spiffe-agent-ca` | `TSDNSPROXY_SPIFFE_AGENT_CA` | `/etc/agent-ca/ca.crt` |
 | `-spiffe-agent-token` | `TSDNSPROXY_SPIFFE_AGENT_TOKEN` | `/var/run/secrets/tokens/agent-token` |
-| `-id-token-audience` | `TSDNSPROXY_ID_TOKEN_AUDIENCE` | `api.tailscale.com/<client id>` |
+| `-id-token-audience` | `TSDNSPROXY_ID_TOKEN_AUDIENCE` | empty, which requests `api.tailscale.com/<client id>` |
 | `-hostname` | `TSDNSPROXY_HOSTNAME` | `tsdnsproxy` |
 | `-state-dir` | `TSDNSPROXY_STATE_DIR` | `/var/lib/tsdnsproxy` |
 | `-state` | `TSDNSPROXY_STATE` | empty |
@@ -148,7 +148,7 @@ Instead of an auth key, the node can be created with a Tailscale federated ident
 
 - `-id-token`: the token itself.
 - `-id-token-file`: a file holding the token, read at startup.
-- `-spiffe-agent`: a SPIFFE Workload API address served over TLS, such as an identity-server agent. tsdnsproxy fetches a JWT-SVID with audience `api.tailscale.com/<client id>` (override with `-id-token-audience`), authenticating with the bearer token in `-spiffe-agent-token` and trusting `-spiffe-agent-ca`.
+- `-spiffe-agent`: a SPIFFE Workload API address served over TLS, such as a SPIFFE agent at `spiffe-agent.example.svc:8443`. tsdnsproxy fetches a JWT-SVID with audience `api.tailscale.com/<client id>` (override with `-id-token-audience`), authenticating with the bearer token in `-spiffe-agent-token` and trusting `-spiffe-agent-ca`.
 
 Key attributes may follow the client ID as a query string, for example `-client-id 'T123-k456?preauthorized=true'`. The federated identity must carry the tags in `-advertise-tags` and the `auth_keys` scope.
 

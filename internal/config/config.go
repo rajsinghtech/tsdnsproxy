@@ -90,12 +90,56 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.SetOutput(io.Discard)
 	env := &envParser{getenv: getenv, errs: map[string]error{}}
 
+	var raw rawFlags
+	registerFlags(fs, &cfg, &raw, getenv, env)
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+	cfg.UITrustedProxyTags = splitList(raw.proxyTags)
+	cfg.UIGroups = splitList(raw.viewGroups)
+	cfg.UIAuditGroups = splitList(raw.auditGroups)
+	cfg.UIUserHeader = strings.TrimSpace(raw.userHeader)
+	cfg.UINameHeader = strings.TrimSpace(raw.nameHeader)
+	cfg.UIGroupsHeader = strings.TrimSpace(raw.groupsHeader)
+	cfg.UILocalAddr = strings.TrimSpace(cfg.UILocalAddr)
+	cidrs, err := parsePrefixes(raw.proxyCIDRs)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.UITrustedProxyCIDRs = cidrs
+	if cfg.UIAddr == "-" {
+		cfg.UIAddr = ""
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "dial" {
+			cfg.DialSet = true
+		}
+		delete(env.errs, f.Name)
+	})
+	if err := env.err(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// rawFlags holds flag values that Parse turns into typed Config fields.
+type rawFlags struct {
+	proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
+}
+
+// registerFlags defines every flag on fs, with environment defaults from
+// getenv and env.
+func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(string) string, env *envParser) {
 	fs.StringVar(&cfg.AuthKey, "auth-key", getenv("TS_AUTHKEY"), "tailscale auth key (TS_AUTHKEY)")
 	fs.StringVar(&cfg.ClientID, "client-id", getenv("TS_CLIENT_ID"), "workload identity federation client ID; key attributes may follow as a query string, for example ?preauthorized=true")
 	fs.StringVar(&cfg.IDToken, "id-token", getenv("TS_ID_TOKEN"), "ID token to exchange for an auth key with -client-id")
 	fs.StringVar(&cfg.IDTokenFile, "id-token-file", getenv("TSDNSPROXY_ID_TOKEN_FILE"), "file holding the ID token for -client-id, read at first login")
 	fs.StringVar(&cfg.IDTokenAudience, "id-token-audience", getenv("TSDNSPROXY_ID_TOKEN_AUDIENCE"), "audience for a SPIFFE JWT-SVID; default api.tailscale.com/<client id>")
-	fs.StringVar(&cfg.SPIFFEAgent, "spiffe-agent", getenv("TSDNSPROXY_SPIFFE_AGENT"), "SPIFFE Workload API address (TLS) to fetch a JWT-SVID for -client-id, for example identity-server-agent.kube-identity.svc:8443")
+	fs.StringVar(&cfg.SPIFFEAgent, "spiffe-agent", getenv("TSDNSPROXY_SPIFFE_AGENT"), "SPIFFE Workload API address (TLS) to fetch a JWT-SVID for -client-id, for example spiffe-agent.example.svc:8443")
 	fs.StringVar(&cfg.SPIFFEAgentCA, "spiffe-agent-ca", envOr(getenv, "TSDNSPROXY_SPIFFE_AGENT_CA", "/etc/agent-ca/ca.crt"), "CA bundle for -spiffe-agent")
 	fs.StringVar(&cfg.SPIFFEAgentToken, "spiffe-agent-token", envOr(getenv, "TSDNSPROXY_SPIFFE_AGENT_TOKEN", "/var/run/secrets/tokens/agent-token"), "bearer token file (projected ServiceAccount token) for -spiffe-agent")
 	fs.StringVar(&cfg.Hostname, "hostname", envOr(getenv, "TSDNSPROXY_HOSTNAME", "tsdnsproxy"), "hostname on the tailnet")
@@ -137,47 +181,14 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability a direct viewer needs to see peers, queries, and access; empty means no direct viewer can")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
 	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", env.duration("metrics-caller-window", "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
-	var proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
 	fs.StringVar(&cfg.UILocalAddr, "ui-local-addr", getenv("TSDNSPROXY_UI_LOCAL_ADDR"), "optional pod address for the status UI, for example 0.0.0.0:8081")
-	fs.StringVar(&proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
-	fs.StringVar(&proxyTags, "ui-trusted-proxy-tags", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_TAGS"), "comma-separated tags whose nodes may forward UI identity headers")
-	fs.StringVar(&userHeader, "ui-user-header", envOr(getenv, "TSDNSPROXY_UI_USER_HEADER", "Tailscale-User-Login"), "header with the proxied user login")
-	fs.StringVar(&nameHeader, "ui-name-header", envOr(getenv, "TSDNSPROXY_UI_NAME_HEADER", "Tailscale-User-Name"), "header with the proxied display name")
-	fs.StringVar(&groupsHeader, "ui-groups-header", envOr(getenv, "TSDNSPROXY_UI_GROUPS_HEADER", "X-Tailscale-Groups"), "header with comma-separated proxied groups")
-	fs.StringVar(&viewGroups, "ui-groups", getenv("TSDNSPROXY_UI_GROUPS"), "comma-separated groups allowed to open the UI")
-	fs.StringVar(&auditGroups, "ui-audit-groups", getenv("TSDNSPROXY_UI_AUDIT_GROUPS"), "comma-separated groups a proxied user needs to see peers, queries, and access; empty means no proxied user can")
-
-	if err := fs.Parse(args); err != nil {
-		return Config{}, err
-	}
-	cfg.UITrustedProxyTags = splitList(proxyTags)
-	cfg.UIGroups = splitList(viewGroups)
-	cfg.UIAuditGroups = splitList(auditGroups)
-	cfg.UIUserHeader = strings.TrimSpace(userHeader)
-	cfg.UINameHeader = strings.TrimSpace(nameHeader)
-	cfg.UIGroupsHeader = strings.TrimSpace(groupsHeader)
-	cfg.UILocalAddr = strings.TrimSpace(cfg.UILocalAddr)
-	cidrs, err := parsePrefixes(proxyCIDRs)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.UITrustedProxyCIDRs = cidrs
-	if cfg.UIAddr == "-" {
-		cfg.UIAddr = ""
-	}
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "dial" {
-			cfg.DialSet = true
-		}
-		delete(env.errs, f.Name)
-	})
-	if err := env.err(); err != nil {
-		return Config{}, err
-	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
+	fs.StringVar(&raw.proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
+	fs.StringVar(&raw.proxyTags, "ui-trusted-proxy-tags", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_TAGS"), "comma-separated tags whose nodes may forward UI identity headers")
+	fs.StringVar(&raw.userHeader, "ui-user-header", envOr(getenv, "TSDNSPROXY_UI_USER_HEADER", "Tailscale-User-Login"), "header with the proxied user login")
+	fs.StringVar(&raw.nameHeader, "ui-name-header", envOr(getenv, "TSDNSPROXY_UI_NAME_HEADER", "Tailscale-User-Name"), "header with the proxied display name")
+	fs.StringVar(&raw.groupsHeader, "ui-groups-header", envOr(getenv, "TSDNSPROXY_UI_GROUPS_HEADER", "X-Tailscale-Groups"), "header with comma-separated proxied groups")
+	fs.StringVar(&raw.viewGroups, "ui-groups", getenv("TSDNSPROXY_UI_GROUPS"), "comma-separated groups allowed to open the UI")
+	fs.StringVar(&raw.auditGroups, "ui-audit-groups", getenv("TSDNSPROXY_UI_AUDIT_GROUPS"), "comma-separated groups a proxied user needs to see peers, queries, and access; empty means no proxied user can")
 }
 
 // Validate checks the values that can be rejected before the process starts.
