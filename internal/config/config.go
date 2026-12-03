@@ -36,15 +36,15 @@ type Config struct {
 	ControlURL          string
 	AdvertiseTags       string
 	OverrideDNS         string
-	CacheTTL            time.Duration
+	PeerCacheTTL        time.Duration
 	HTTPAddr            string
 	ListenAddrs         string
 	LogLevel            string
 	LogQueries          bool
 	CapName             string
 	RulesFile           string
-	RulesOnly           bool
-	RefuseUnmatched     bool
+	Grants              bool
+	Unmatched           string
 	MaxInflight         int
 	MaxMessageBytes     int
 	MaxUDPBytes         int
@@ -72,6 +72,17 @@ type Config struct {
 	MetricsCallerWindow time.Duration
 }
 
+// Values of -unmatched.
+const (
+	UnmatchedForward = "forward"
+	UnmatchedRefuse  = "refuse"
+)
+
+// RefuseUnmatched reports whether names that match no rule get REFUSED.
+func (c Config) RefuseUnmatched() bool {
+	return c.Unmatched == UnmatchedRefuse
+}
+
 // Parse reads args as flags. Environment variables supply the defaults.
 // getenv may be nil, in which case every variable is unset.
 func Parse(args []string, getenv func(string) string) (Config, error) {
@@ -97,6 +108,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	cfg.UIGroupsHeader = strings.TrimSpace(raw.groupsHeader)
 	cfg.UILocalAddr = strings.TrimSpace(cfg.UILocalAddr)
 	cfg.CapName = strings.TrimSpace(cfg.CapName)
+	cfg.Unmatched = strings.ToLower(strings.TrimSpace(cfg.Unmatched))
 	cidrs, err := parsePrefixes(raw.proxyCIDRs)
 	if err != nil {
 		return Config{}, err
@@ -139,15 +151,15 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.ControlURL, "control-url", getenv("TS_CONTROLURL"), "alternate control server URL")
 	fs.StringVar(&cfg.AdvertiseTags, "advertise-tags", getenv("TSDNSPROXY_ADVERTISE_TAGS"), "comma-separated ACL tags")
 	fs.StringVar(&cfg.OverrideDNS, "override-dns", getenv("TSDNSPROXY_OVERRIDE_DNS"), "comma-separated default DNS servers")
-	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", env.duration("cache-ttl", "TSDNSPROXY_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
+	fs.DurationVar(&cfg.PeerCacheTTL, "peer-cache-ttl", env.duration("peer-cache-ttl", "TSDNSPROXY_PEER_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", ":8080"), "address for /health, /ready, and /metrics")
 	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses; svc:dns or svc:dns@5353 also hosts a Tailscale Service")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
 	fs.BoolVar(&cfg.LogQueries, "log-queries", env.bool("log-queries", "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
 	fs.StringVar(&cfg.CapName, "cap-name", envOr(getenv, "TSDNSPROXY_CAP_NAME", grants.DefaultCapName), "capability name for DNS grants")
 	fs.StringVar(&cfg.RulesFile, "rules-file", getenv("TSDNSPROXY_RULES_FILE"), "JSON or HuJSON rules file")
-	fs.BoolVar(&cfg.RulesOnly, "rules-only", env.bool("rules-only", "TSDNSPROXY_RULES_ONLY"), "ignore ACL grants and use only the rules file")
-	fs.BoolVar(&cfg.RefuseUnmatched, "refuse-unmatched", env.bool("refuse-unmatched", "TSDNSPROXY_REFUSE_UNMATCHED"), "answer REFUSED for names that match no rule instead of forwarding")
+	fs.BoolVar(&cfg.Grants, "grants", env.boolDefault("grants", "TSDNSPROXY_GRANTS", true), "read DNS rules from ACL grants; false uses only the rules file")
+	fs.StringVar(&cfg.Unmatched, "unmatched", envOr(getenv, "TSDNSPROXY_UNMATCHED", UnmatchedForward), "names that match no rule: forward to the default upstreams, or refuse")
 	fs.IntVar(&cfg.MaxInflight, "max-inflight", env.int("max-inflight", "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
 	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", env.int("max-message-bytes", "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
 	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", constants.DefaultMaxUDP), "maximum UDP response size")
@@ -183,8 +195,8 @@ func (c Config) Validate() error {
 	if err := grants.ValidateCapName(c.CapName); err != nil {
 		return fmt.Errorf("cap-name: %w", err)
 	}
-	if c.CacheTTL <= 0 {
-		return fmt.Errorf("cache-ttl must be positive")
+	if c.PeerCacheTTL <= 0 {
+		return fmt.Errorf("peer-cache-ttl must be positive")
 	}
 	if err := backend.CheckTimeout(c.UpstreamTimeout); err != nil {
 		return fmt.Errorf("upstream-timeout: %w", err)
@@ -273,8 +285,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf("http-addr: %w", err)
 		}
 	}
-	if c.RulesOnly && c.RulesFile == "" {
-		return fmt.Errorf("rules-only requires rules-file")
+	if !c.Grants && c.RulesFile == "" {
+		return fmt.Errorf("grants=false requires rules-file")
+	}
+	if c.Unmatched != UnmatchedForward && c.Unmatched != UnmatchedRefuse {
+		return fmt.Errorf("unmatched %q is not forward or refuse", c.Unmatched)
 	}
 	if err := c.validateIdentity(); err != nil {
 		return err

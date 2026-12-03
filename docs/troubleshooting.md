@@ -41,9 +41,9 @@ When no grant matches, the query is not refused. It goes to the default upstream
 Rules come from the capabilities each client holds, so two clients can get different answers from the same proxy.
 
 - A client with no matching grant is forwarded to the default upstreams. It may get NXDOMAIN, or a plain `10.x` A record it cannot reach. The zone rule test `TestZoneCallerWithoutCapGetsPublicAnswer` shows this on purpose.
-- Grants are cached per node name for `-cache-ttl` (default `5m`). A client added to a grant a minute ago may still use old rules.
+- Grants are cached per node name for `-peer-cache-ttl` (default `5m`). A client added to a grant a minute ago may still use old rules.
 - If two grants that apply to one client both define the same key, one of them wins. Which one is not configurable. Define each key once per client.
-- A rules file applies to every client. An ACL grant for the same key replaces the file rule for clients that hold it, unless `-rules-only` is set.
+- A rules file applies to every client. An ACL grant for the same key replaces the file rule for clients that hold it, unless `-grants=false` is set.
 - Clients that are not tailnet peers, such as a LAN host querying a `0.0.0.0` listener, cannot be identified. They get the rules file when one is set, or else the grants the proxy node receives for its own address. Debug logs show `[v] whois failed for <addr> (...), using server grants`.
 
 ## Capability name mismatch
@@ -146,7 +146,7 @@ Several caches sit between a policy change and an answer:
 
 | Cache | Lifetime | Flag |
 | --- | --- | --- |
-| whois and grants, per client | `5m` | `-cache-ttl` |
+| whois and grants, per client | `5m` | `-peer-cache-ttl` |
 | answers | answer TTL, clamped to `5s` through `1h` | `-cache-min-ttl`, `-cache-max-ttl`, `-cache-size` |
 | SERVFAIL | 5 seconds | none |
 | failed upstream backoff | up to 5 minutes | none |
@@ -159,4 +159,4 @@ Restarting the proxy clears all of them. Clients and MagicDNS also cache answers
 - A field the schema does not define is an error in the rules file, not a warning: `rule example.internal: unknown field "dnss"`.
 - A bad edit later keeps the previous rules and logs `"msg":"rules reload failed"` once per distinct error.
 - A successful reload logs `"msg":"reloaded rules"`. The file is checked every 2 seconds, and `SIGHUP` reloads it at once.
-- `-rules-only` without `-rules-file` stops the process at startup.
+- `-grants=false` without `-rules-file` stops the process at startup.
