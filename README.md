@@ -107,7 +107,7 @@ Listen addresses other than wildcard and loopback are bound with tsnet.
 
 `$(VAR)` and `${VAR}` in `-hostname` and `-state` expand from the environment. Kubernetes expands `$(POD_NAME)` before the process starts. The process expands the same text if it is still present.
 
-See `CHANGELOG.md` for renamed flags.
+A flag or environment variable removed in v1.2.1 stops startup with an error that names its replacement. `CHANGELOG.md` lists them.
 
 `-peer-cache-ttl` is the whois and grant cache. The answer cache uses the flags below.
 

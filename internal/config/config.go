@@ -84,6 +84,12 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if err := helpArg(args); err != nil {
 		return Config{}, err
 	}
+	if err := removedFlagArg(args); err != nil {
+		return Config{}, err
+	}
+	if err := removedEnv(getenv); err != nil {
+		return Config{}, err
+	}
 	var cfg Config
 	fs := flag.NewFlagSet("tsdnsproxy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
