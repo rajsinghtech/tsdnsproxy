@@ -103,6 +103,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	cfg.UINameHeader = strings.TrimSpace(raw.nameHeader)
 	cfg.UIGroupsHeader = strings.TrimSpace(raw.groupsHeader)
 	cfg.UILocalAddr = strings.TrimSpace(cfg.UILocalAddr)
+	cfg.CapName = strings.TrimSpace(cfg.CapName)
 	cidrs, err := parsePrefixes(raw.proxyCIDRs)
 	if err != nil {
 		return Config{}, err
@@ -162,7 +163,7 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.BoolVar(&cfg.RefuseUnmatched, "refuse-unmatched", env.bool("refuse-unmatched", "TSDNSPROXY_REFUSE_UNMATCHED"), "answer REFUSED for names that match no rule instead of forwarding")
 	fs.IntVar(&cfg.MaxInflight, "max-inflight", env.int("max-inflight", "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
 	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", env.int("max-message-bytes", "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
-	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", 1232), "maximum UDP response size")
+	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", constants.DefaultMaxUDP), "maximum UDP response size")
 	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
 	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
 	fs.DurationVar(&cfg.QueryTimeout, "query-timeout", env.duration("query-timeout", "TSDNSPROXY_QUERY_TIMEOUT", constants.QueryTimeout), "timeout for one DNS query")
@@ -193,6 +194,15 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 
 // Validate checks the values that can be rejected before the process starts.
 func (c Config) Validate() error {
+	if c.AuthKey == "" && c.ClientID == "" {
+		return fmt.Errorf("auth-key or client-id is required (set TS_AUTHKEY, or TS_CLIENT_ID with an ID token source)")
+	}
+	if err := grants.ValidateCapName(c.CapName); err != nil {
+		return fmt.Errorf("cap-name: %w", err)
+	}
+	if _, err := backend.ParseDialMode(c.Dial); err != nil {
+		return err
+	}
 	if c.CacheTTL <= 0 {
 		return fmt.Errorf("cache-ttl must be positive")
 	}
