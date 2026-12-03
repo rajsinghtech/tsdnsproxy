@@ -121,7 +121,7 @@ Clients that only ask for A, such as IPv4-only apps or plain `dig`, cannot use t
 - **No split DNS route.** `tailscale dns status` on the client should list `example.internal` with the proxy's address. The setting is per tailnet.
 - **The client ignores tailnet DNS.** A client started with `--accept-dns=false` does not use MagicDNS.
 - **PeerAPI path.** When the split DNS nameserver is a tailnet address, MagicDNS may send DNS-over-HTTPS to the proxy's PeerAPI instead of port 53. The query log shows `"proto":"peerapi"`. If no query shows up at all, the client is not sending to this proxy.
-- **Service VIP over UDP.** A Tailscale Service hosted with `-service svc:dns` answers TCP only. A nameserver pointed at the Service address may stall on UDP. See [Tailscale Service](../README.md#tailscale-service).
+- **Service VIP over UDP.** A Tailscale Service hosted with `svc:dns` in `-listen-addrs` answers TCP only. A nameserver pointed at the Service address may stall on UDP. See [Tailscale Service](../README.md#tailscale-service).
 - Compare with `tailscale dns query nas.example.internal AAAA`, which asks the client's own MagicDNS resolver.
 
 ## Nothing answers on port 53

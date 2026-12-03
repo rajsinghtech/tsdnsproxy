@@ -18,23 +18,20 @@ func statusWithTags(tags ...string) *ipnstate.Status {
 }
 
 func TestRequireServiceTags(t *testing.T) {
-	svc := HostedService{Name: "svc:dns", Port: 53}
 	for _, tc := range []struct {
 		name    string
 		listen  string
-		hosted  HostedService
 		status  *ipnstate.Status
 		wantErr string
 	}{
-		{"no service", "tailscale", HostedService{}, statusWithTags(), ""},
-		{"flag, tagged node", "tailscale", svc, statusWithTags("tag:dns"), ""},
-		{"flag, untagged node", "tailscale", svc, statusWithTags(), "hosting svc:dns needs a tagged node"},
-		{"flag, empty tag list", "tailscale", svc, statusWithTags([]string{}...), "svc:dns"},
-		{"listen-addrs service, untagged", "tailscale,service:resolver@5353", HostedService{}, statusWithTags(), "hosting svc:resolver needs"},
-		{"listen-addrs service, tagged", "svc:resolver", HostedService{}, statusWithTags("tag:dns"), ""},
-		{"no status", "", svc, nil, "no ACL tags"},
+		{"no service", "tailscale", statusWithTags(), ""},
+		{"tagged node", "tailscale,svc:dns", statusWithTags("tag:dns"), ""},
+		{"untagged node", "tailscale,svc:dns", statusWithTags(), "hosting svc:dns needs a tagged node"},
+		{"empty tag list", "svc:dns", statusWithTags([]string{}...), "svc:dns"},
+		{"service prefix and port, untagged", "tailscale,service:resolver@5353", statusWithTags(), "hosting svc:resolver needs"},
+		{"no status", "svc:dns", nil, "no ACL tags"},
 	} {
-		err := RequireServiceTags(tc.listen, tc.hosted, tc.status)
+		err := RequireServiceTags(tc.listen, tc.status)
 		switch {
 		case tc.wantErr == "" && err != nil:
 			t.Errorf("%s: %v", tc.name, err)

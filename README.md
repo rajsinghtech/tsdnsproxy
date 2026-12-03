@@ -88,7 +88,6 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-control-url` | `TS_CONTROLURL` | empty |
 | `-advertise-tags` | `TSDNSPROXY_ADVERTISE_TAGS` | empty |
 | `-listen-addrs` | `TSDNSPROXY_LISTEN_ADDRS` | `tailscale` |
-| `-service` | `TSDNSPROXY_SERVICE` | empty |
 | `-override-dns` | `TSDNSPROXY_OVERRIDE_DNS` | host resolvers |
 | `-dial` | `TSDNSPROXY_DIAL` | `tailnet` |
 | `-accept-routes` | `TSDNSPROXY_ACCEPT_ROUTES` | `false` |
@@ -132,7 +131,7 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 
 `-state kube:secret-name` stores node state in that Kubernetes Secret. `arn:` selects AWS SSM.
 
-`-listen-addrs` accepts `tailscale` (every tailnet address of the node, IPv4 and IPv6), `0.0.0.0`, `127.0.0.1`, `[::]`, or `host:port`. An address without a port uses 53, and an IPv6 address may be written bare or in brackets. `svc:dns` and `service:dns` in that list also host a Tailscale Service. Prefer `-service` for that.
+`-listen-addrs` accepts `tailscale` (every tailnet address of the node, IPv4 and IPv6), `0.0.0.0`, `127.0.0.1`, `[::]`, or `host:port`. An address without a port uses 53, and an IPv6 address may be written bare or in brackets. `svc:dns` (or `service:dns`) in that list also hosts a Tailscale Service, and `svc:dns@5353` sets its TCP port.
 
 Listen addresses other than wildcard and loopback are bound with tsnet.
 
@@ -214,8 +213,6 @@ Lookup only explains the viewer's own address unless the viewer passes an audit 
 Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its connecting address, and any other address is refused with 403. A proxied viewer has no DNS address of its own, so `peer` must be empty. With `-ui-audit-cap` and `-ui-audit-groups` empty, nobody passes, so an arbitrary tailnet peer cannot read another caller's rules or send upstream queries as that caller.
 
 `-log-queries` writes one JSON line per query at `info`. Without it the line is `debug`. Failures are `warn` either way. With `-log-queries`, or at `-log-level debug`, the line carries `node`, `user`, `tags`, `origin`, `zone`, `source`, `action`, `rewrite`, `translate_id`, `backend` (the configured servers), `cache` (`hit`, `miss`, or `off`), and `upstream` (the server that answered). These lines include user logins, so they are off by default.
-
-`TSDNSPROXY_IMAGE` is optional text shown as the image name. It is not a credential.
 
 ## Grants and rules
 
@@ -402,9 +399,9 @@ Subnet routes stay off for a bare address under the default. `RouteAll` is set o
 
 ## Tailscale Service
 
-`-service svc:dns` hosts TCP port 53 on the service VIP. UDP 53 stays on the node's own tailnet address (`-listen-addrs tailscale`). Clients of `dns.example.ts.net` must send TCP. The service does not answer UDP. MagicDNS does not always retry a silent VIP over TCP: the OS split path does not, and the `100.100.100.100` forwarder only starts TCP after the UDP attempt fails or waits 2 seconds.
+`-listen-addrs tailscale,svc:dns` hosts TCP port 53 on the service VIP. UDP 53 stays on the node's own tailnet address (`-listen-addrs tailscale`). Clients of `dns.example.ts.net` must send TCP. The service does not answer UDP. MagicDNS does not always retry a silent VIP over TCP: the OS split path does not, and the `100.100.100.100` forwarder only starts TCP after the UDP attempt fails or waits 2 seconds.
 
-`svc:dns@5353` changes the TCP port. `service:dns` is accepted as `svc:dns`. The node must have an ACL tag, from `-advertise-tags`, a tagged auth key, or workload identity. After the node is up, startup fails when a Service is configured (`-service` or `svc:` in `-listen-addrs`) and the node has no tags. PROXY protocol v2 is on, so whois still sees the client address.
+`svc:dns@5353` changes the TCP port. `service:dns` is accepted as `svc:dns`. The node must have an ACL tag, from `-advertise-tags`, a tagged auth key, or workload identity. After the node is up, startup fails when `-listen-addrs` names a Service and the node has no tags. PROXY protocol v2 is on, so whois still sees the client address.
 
 Before the process can serve the name, define the Service with endpoint `tcp:53`, let `tag:tsdnsproxy` host it through `autoApprovers.services` (or approve the host in the admin console), and grant clients `dst` `svc:dns` port 53.
 

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/netip"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/cache"
+	"github.com/rajsinghtech/tsdnsproxy/internal/config"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/health"
@@ -27,7 +27,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
-	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -107,9 +106,8 @@ type Server struct {
 	// LogQueries writes each query line at info with the caller identity,
 	// matched rule, action, cache state, and upstream that answered.
 	LogQueries bool
-	// Version and Image are shown on the status site.
+	// Version is shown on the status site.
 	Version string
-	Image   string
 	// Started is when the process began serving.
 	Started time.Time
 	// HistoryLimit is the configured query log size. Zero means the log is off.
@@ -124,9 +122,8 @@ type Server struct {
 	boundMu sync.Mutex
 	bound   []boundListener
 
-	// Service hosts DNS as a Tailscale Service when set, for example "svc:dns".
-	// The listener is TCP. Port 53 is used unless the value ends in @port.
-	Service string
+	// services are the Tailscale Services from the listen addresses.
+	services []serviceConfig
 
 	// Worker pool for handling queries
 	workerPool chan struct{}
@@ -184,14 +181,10 @@ func (s *Server) RunWithAddrs(ctx context.Context, listenAddrsStr string, status
 		s.grantsMu.Unlock()
 	}
 
-	// Parse listen addresses and services. -service is merged in here so a
-	// name given on the flag is hosted even when it is absent from listen-addrs.
 	listenAddrs, services := s.parseListenAddresses(listenAddrsStr, status)
-	hosted, err := ParseHostedService(s.Service)
-	if err != nil {
-		return err
-	}
-	services = mergeHostedService(services, hosted)
+	s.boundMu.Lock()
+	s.services = services
+	s.boundMu.Unlock()
 
 	// Create error channel for goroutines (2 per regular address + 1 per service)
 	errCh := make(chan error, len(listenAddrs)*2+len(services))
@@ -249,19 +242,12 @@ func (s *Server) parseListenAddresses(listenAddrsStr string, status *ipnstate.St
 			continue
 		}
 
-		// Tailscale Service: "svc:<name>" or "service:<name>", optional "@<port>"
-		if name, ok := parseServiceAddr(a); ok {
-			port := uint16(constants.DNSDefaultPort)
-			if at := strings.LastIndex(name, "@"); at >= 0 {
-				portStr := name[at+1:]
-				name = name[:at]
-				if p, err := strconv.Atoi(portStr); err == nil && p > 0 && p <= 65535 {
-					port = uint16(p)
-				} else {
-					s.Logf("warning: invalid service port %q in %q, using default %d", portStr, a, port)
-				}
+		if svc, ok, err := config.ParseServiceListener(a); ok {
+			if err != nil {
+				s.Logf("warning: skipping listen address: %v", err)
+				continue
 			}
-			services = append(services, serviceConfig{name: name, port: port})
+			services = append(services, serviceConfig{name: svc.Name, port: svc.Port})
 			continue
 		}
 
@@ -295,80 +281,15 @@ func (s *Server) parseListenAddresses(listenAddrsStr string, status *ipnstate.St
 	return addrs, services
 }
 
-// HostedService is one Tailscale Service listener. Name is "svc:<label>".
-// Port is the TCP port advertised to the tailnet.
-type HostedService struct {
-	Name string
-	Port uint16
-}
-
-// ParseHostedService parses -service / TSDNSPROXY_SERVICE.
-// An empty value means the flag is unset. "service:" is accepted and
-// rewritten to "svc:". A trailing @port overrides TCP port 53.
-func ParseHostedService(raw string) (HostedService, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return HostedService{}, nil
-	}
-	name, ok := parseServiceAddr(raw)
-	if !ok {
-		return HostedService{}, fmt.Errorf("service %q must look like svc:dns", raw)
-	}
-	port := uint16(constants.DNSDefaultPort)
-	if at := strings.LastIndex(name, "@"); at >= 0 {
-		portStr := name[at+1:]
-		name = name[:at]
-		p, err := strconv.Atoi(portStr)
-		if err != nil || p <= 0 || p > 65535 {
-			return HostedService{}, fmt.Errorf("service %q has invalid port %q", raw, portStr)
-		}
-		port = uint16(p)
-	}
-	if err := tailcfg.ServiceName(name).Validate(); err != nil {
-		return HostedService{}, fmt.Errorf("service %q: %w", raw, err)
-	}
-	return HostedService{Name: name, Port: port}, nil
-}
-
-func mergeHostedService(services []serviceConfig, extra HostedService) []serviceConfig {
-	if extra.Name == "" {
-		return services
-	}
-	for _, svc := range services {
-		if svc.name == extra.Name && svc.port == extra.Port {
-			return services
-		}
-	}
-	return append(services, serviceConfig{name: extra.Name, port: extra.Port})
-}
-
-// parseServiceAddr checks whether an address token refers to a Tailscale
-// Service and returns the canonical "svc:<name>" form if so.
-func parseServiceAddr(token string) (string, bool) {
-	if strings.HasPrefix(token, "service:") {
-		return "svc:" + strings.TrimSpace(token[len("service:"):]), true
-	}
-	if strings.HasPrefix(token, "svc:") {
-		return "svc:" + strings.TrimSpace(token[len("svc:"):]), true
-	}
-	return "", false
-}
-
-// RequireServiceTags returns an error when listenAddrs or hosted name a
-// Tailscale Service and the node has no ACL tags. Only a tagged node can host
+// RequireServiceTags returns an error when listenAddrs names a Tailscale
+// Service and the node has no ACL tags. Only a tagged node can host
 // a Service. The tags can come from -advertise-tags, a tagged auth key, or
 // workload identity, so the check reads the tags the node actually has.
-func RequireServiceTags(listenAddrs string, hosted HostedService, status *ipnstate.Status) error {
+func RequireServiceTags(listenAddrs string, status *ipnstate.Status) error {
 	var names []string
-	if hosted.Name != "" {
-		names = append(names, hosted.Name)
-	}
 	for _, a := range strings.Split(listenAddrs, ",") {
-		if name, ok := parseServiceAddr(strings.TrimSpace(a)); ok {
-			if at := strings.LastIndex(name, "@"); at >= 0 {
-				name = name[:at]
-			}
-			names = append(names, name)
+		if svc, ok, err := config.ParseServiceListener(a); ok && err == nil {
+			names = append(names, svc.Name)
 		}
 	}
 	if len(names) == 0 {

@@ -310,3 +310,49 @@ func TestParseRejectsStartupErrors(t *testing.T) {
 		t.Fatalf("cap-name trim: %q %v", cfg.CapName, err)
 	}
 }
+
+func TestParseServiceListener(t *testing.T) {
+	for _, tt := range []struct {
+		entry   string
+		want    ServiceListener
+		ok      bool
+		wantErr string
+	}{
+		{entry: "tailscale"},
+		{entry: "0.0.0.0:53"},
+		{entry: "svc:dns", want: ServiceListener{Name: "svc:dns", Port: 53}, ok: true},
+		{entry: " service:dns ", want: ServiceListener{Name: "svc:dns", Port: 53}, ok: true},
+		{entry: "svc:dns@5353", want: ServiceListener{Name: "svc:dns", Port: 5353}, ok: true},
+		{entry: "svc:", ok: true, wantErr: "svc:"},
+		{entry: "svc:dns@0", ok: true, wantErr: "invalid port"},
+		{entry: "svc:dns@99999", ok: true, wantErr: "invalid port"},
+		{entry: "svc:-dns", ok: true, wantErr: "not a valid DNS label"},
+	} {
+		got, ok, err := ParseServiceListener(tt.entry)
+		if ok != tt.ok {
+			t.Errorf("%q: ok = %v", tt.entry, ok)
+		}
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("%q: err = %v, want %q", tt.entry, err, tt.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("%q = %+v, %v", tt.entry, got, err)
+		}
+	}
+}
+
+func TestParseListenAddrsServices(t *testing.T) {
+	if _, err := parse([]string{"-listen-addrs", "tailscale,svc:dns@99999"}, nil); err == nil || !strings.Contains(err.Error(), "listen-addrs") {
+		t.Fatalf("bad service port accepted: %v", err)
+	}
+	if _, err := parse([]string{"-service", "svc:dns"}, nil); err == nil {
+		t.Fatal("-service is still accepted")
+	}
+	got, err := ServiceListeners("tailscale, svc:dns, service:alt@5353")
+	if err != nil || len(got) != 2 || got[1] != (ServiceListener{Name: "svc:alt", Port: 5353}) {
+		t.Fatalf("ServiceListeners = %+v, %v", got, err)
+	}
+}

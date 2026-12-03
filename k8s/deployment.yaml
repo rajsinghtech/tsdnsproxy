@@ -118,9 +118,7 @@ spec:
         - name: TSDNSPROXY_STATE_DIR
           value: /tmp/tsdnsproxy
         - name: TSDNSPROXY_LISTEN_ADDRS
-          value: tailscale
-        - name: TSDNSPROXY_SERVICE
-          value: svc:dns
+          value: tailscale,svc:dns
         - name: TSDNSPROXY_ADVERTISE_TAGS
           value: tag:tsdnsproxy
         # Set this to the capability name in your ACL grants.
