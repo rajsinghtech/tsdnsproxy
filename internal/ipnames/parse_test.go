@@ -1,6 +1,7 @@
 package ipnames
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -51,7 +52,7 @@ func TestParseDashedIPv4(t *testing.T) {
 			if got.String() != tc.want {
 				t.Fatalf("Parse(%q) = %s, want %s", tc.label, got, tc.want)
 			}
-			formatted, err := FormatDashedIPv4(got)
+			formatted, err := formatDashedIPv4(got)
 			if err != nil || formatted != tc.label {
 				t.Fatalf("format = %q, %v", formatted, err)
 			}
@@ -78,7 +79,7 @@ func TestParseRejectsLongLabel(t *testing.T) {
 }
 
 func TestFormatRejectsIPv6(t *testing.T) {
-	if _, err := FormatDashedIPv4(netip.MustParseAddr("2001:db8::1")); err == nil {
+	if _, err := formatDashedIPv4(netip.MustParseAddr("2001:db8::1")); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -95,7 +96,7 @@ func FuzzParseDashedIPv4(f *testing.F) {
 		if err != nil {
 			return
 		}
-		formatted, err := FormatDashedIPv4(ip)
+		formatted, err := formatDashedIPv4(ip)
 		if err != nil {
 			t.Fatalf("format %v: %v", ip, err)
 		}
@@ -112,4 +113,13 @@ func FuzzParseDashedIPv4(f *testing.F) {
 			t.Fatalf("netip %q = %v, %v; want %v", dotted, parsed, err, ip)
 		}
 	})
+}
+
+// formatDashedIPv4 renders ip as d-d-d-d with no leading zeros.
+func formatDashedIPv4(ip netip.Addr) (string, error) {
+	if !ip.Is4() {
+		return "", ErrLabel
+	}
+	b := ip.As4()
+	return fmt.Sprintf("%d-%d-%d-%d", b[0], b[1], b[2], b[3]), nil
 }

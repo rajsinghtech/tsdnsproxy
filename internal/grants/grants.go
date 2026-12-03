@@ -226,16 +226,6 @@ func (p *Parser) MatchPrefix(ip netip.Addr, grants []GrantConfig) (netip.Prefix,
 	return best, bestGrant, found
 }
 
-// domainMatches checks if a query domain matches a grant domain
-// Grant domains act as wildcards: "cluster.local" matches "*.cluster.local"
-func (p *Parser) domainMatches(queryDomain, grantDomain string) bool {
-	if queryDomain == grantDomain {
-		return true
-	}
-
-	return strings.HasSuffix(queryDomain, "."+grantDomain)
-}
-
 // decodeRule decodes one rule value. unknown is non-nil when the value has a
 // field the schema does not define; the rule is still decoded without it.
 func decodeRule(raw json.RawMessage) (rule DNSGrant, unknown error, err error) {

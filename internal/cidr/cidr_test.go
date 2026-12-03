@@ -22,7 +22,7 @@ func TestParseList(t *testing.T) {
 	}
 }
 
-func TestContainsAndMostSpecific(t *testing.T) {
+func TestContains(t *testing.T) {
 	prefixes, err := ParseList([]string{"10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"})
 	if err != nil {
 		t.Fatal(err)
@@ -31,11 +31,7 @@ func TestContainsAndMostSpecific(t *testing.T) {
 	if !Contains(prefixes, ip) {
 		t.Fatal("expected contain")
 	}
-	best, ok := MostSpecific(prefixes, ip)
-	if !ok || best.String() != "10.1.0.0/16" {
-		t.Fatalf("most specific = %v, %v", best, ok)
-	}
-	if _, ok := MostSpecific(prefixes, netip.MustParseAddr("172.16.0.1")); ok {
+	if Contains(prefixes, netip.MustParseAddr("172.16.0.1")) {
 		t.Fatal("unexpected match")
 	}
 }
