@@ -94,13 +94,10 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-rules-only` | `TSDNSPROXY_RULES_ONLY` | `false` |
 | `-refuse-unmatched` | `TSDNSPROXY_REFUSE_UNMATCHED` | `false` |
 | `-cache-ttl` | `TSDNSPROXY_CACHE_TTL` | `5m` |
-| `-dns-cache` | `TSDNSPROXY_DNS_CACHE` | `true` |
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
 | `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
 | `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
 | `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
-| `-serve-stale-client-timeout` | `TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT` | `1.8s` |
-| `-cache-prefetch` | `TSDNSPROXY_CACHE_PREFETCH` | `false` |
 | `-ui-addr` | `TSDNSPROXY_UI_ADDR` | `:80` |
 | `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
 | `-ui-cap` | `TSDNSPROXY_UI_CAP` | empty |
@@ -157,20 +154,19 @@ DNS answers are cached by default, after rewrite and 4via6 translation. The life
 
 The cache key is the question name, type, class, the DO and CD bits, and a hash of the effective rules. Peers with the same rules share an entry. A rule that reads the client address, such as `allowsrc` or `a` set to `direct`, also includes that address.
 
-`-cache-size` is the number of stored responses. `0` turns the cache off. `-dns-cache=false` or `TSDNSPROXY_DNS_CACHE=false` also turns it off. Identical questions that miss together share one upstream lookup.
+`-cache-size` is the number of stored responses. `0` turns the cache off. Identical questions that miss together share one upstream lookup.
 
 ### Serve stale
 
 An expired answer is kept for `-serve-stale` (default `1h`, at most `168h`, `0` turns it off), following RFC 8767. A query for it starts a refresh:
 
-- When the refresh answers within `-serve-stale-client-timeout` (default `1.8s`), the new answer is returned and cached.
+- When the refresh answers within 1.8 seconds, the new answer is returned and cached.
 - When the refresh fails, returns SERVFAIL, or is still running at that point, the old answer is returned with every TTL set to 30 seconds. A slow refresh keeps running until `-query-timeout` and replaces the entry when it lands.
 - After a failed refresh, the stale answer is returned for 30 seconds without asking upstream again.
-- `-serve-stale-client-timeout=0` waits for the refresh to finish or fail.
 
 This covers every cached answer: forwarded, rewritten, translated, and zone answers. A stored SERVFAIL is never served stale. A failed refresh never replaces a good answer. The key still includes the rules hash, so a changed grant does not see another rule's stale answer. `tsdnsproxy_cache_stale_total` counts stale answers. The query log shows `stale` in the cache column.
 
-`-cache-prefetch` refreshes an answer in the background when a hit finds less than a tenth of its lifetime left, so names that are asked often do not expire. It is off by default.
+A hit that finds less than a tenth of the answer's lifetime left refreshes it in the background, so names that are asked often do not expire.
 
 ## Status UI
 
@@ -432,7 +428,7 @@ The per-rule metrics have two labels:
 
 Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
 
-One upstream ask is one call to the rule's upstream list, which tries each server in turn and repeats the list for each retry pass, so the duration includes retries and an error is counted only when every pass failed. A zone query can make up to three asks (A, then the original type, then the fallback). Static answers make none. A cache hit makes none, except the background refresh started by serve-stale or `-cache-prefetch`, which is counted under the same rule. Status UI lookups are not counted.
+One upstream ask is one call to the rule's upstream list, which tries each server in turn and repeats the list for each retry pass, so the duration includes retries and an error is counted only when every pass failed. A zone query can make up to three asks (A, then the original type, then the fallback). Static answers make none. A cache hit makes none, except the background refresh started by serve-stale or by a hit near expiry, which is counted under the same rule. Status UI lookups are not counted.
 
 `tsdnsproxy_callers` holds at most 10000 addresses. When it is full and none have expired, new addresses are not counted, so the value is a lower bound. Use `tsdnsproxy_queries_total` for volume. Callers are client IPs, not identities.
 

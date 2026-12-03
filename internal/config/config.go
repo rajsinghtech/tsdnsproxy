@@ -54,9 +54,6 @@ type Config struct {
 	UpstreamTimeout     time.Duration
 	UpstreamRetries     int
 	ServeStale          time.Duration
-	ServeStaleClient    time.Duration
-	CachePrefetch       bool
-	DNSCache            bool
 	AnswerCacheSize     int
 	AnswerMinTTL        time.Duration
 	AnswerMaxTTL        time.Duration
@@ -161,9 +158,6 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", env.duration("upstream-timeout", "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
 	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", env.int("upstream-retries", "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
 	fs.DurationVar(&cfg.ServeStale, "serve-stale", env.duration("serve-stale", "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
-	fs.DurationVar(&cfg.ServeStaleClient, "serve-stale-client-timeout", env.duration("serve-stale-client-timeout", "TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT", constants.DefaultServeStaleClientTimeout), "how long to wait on a refresh before serving the stale answer, 0 waits for the refresh")
-	fs.BoolVar(&cfg.CachePrefetch, "cache-prefetch", env.bool("cache-prefetch", "TSDNSPROXY_CACHE_PREFETCH"), "refresh a cached answer in the background when a hit finds under 10% of its TTL left")
-	fs.BoolVar(&cfg.DNSCache, "dns-cache", env.boolDefault("dns-cache", "TSDNSPROXY_DNS_CACHE", true), "cache DNS answers")
 	fs.IntVar(&cfg.AnswerCacheSize, "cache-size", env.int("cache-size", "TSDNSPROXY_CACHE_SIZE", constants.DefaultAnswerCacheSize), "maximum cached DNS answers, 0 disables")
 	fs.DurationVar(&cfg.AnswerMinTTL, "cache-min-ttl", env.duration("cache-min-ttl", "TSDNSPROXY_CACHE_MIN_TTL", constants.DefaultAnswerMinTTL), "shortest time to keep a cached DNS answer")
 	fs.DurationVar(&cfg.AnswerMaxTTL, "cache-max-ttl", env.duration("cache-max-ttl", "TSDNSPROXY_CACHE_MAX_TTL", constants.DefaultAnswerMaxTTL), "longest time to keep a cached DNS answer")
@@ -205,9 +199,6 @@ func (c Config) Validate() error {
 	}
 	if c.ServeStale < 0 || c.ServeStale > constants.MaxServeStale {
 		return fmt.Errorf("serve-stale must be from 0 through %s", constants.MaxServeStale)
-	}
-	if c.ServeStaleClient < 0 {
-		return fmt.Errorf("serve-stale-client-timeout must be zero or positive")
 	}
 	if c.MaxInflight < 1 {
 		return fmt.Errorf("max-inflight must be at least 1")

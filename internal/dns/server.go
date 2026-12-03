@@ -85,21 +85,15 @@ type Server struct {
 	// RateBurst is the per-client burst size.
 	RateBurst int
 
-	// DNSCache stores final answers. AnswerCacheSize is the entry limit.
-	// A zero size leaves the cache off. TTLs are clamped to AnswerMinTTL and AnswerMaxTTL.
-	DNSCache        bool
+	// AnswerCacheSize is the answer cache entry limit. Zero leaves the cache
+	// off. TTLs are clamped to AnswerMinTTL and AnswerMaxTTL. A hit with less
+	// than a tenth of its lifetime left refreshes the answer in the background.
 	AnswerCacheSize int
 	AnswerMinTTL    time.Duration
 	AnswerMaxTTL    time.Duration
 	// ServeStale keeps an expired answer this long to return when upstream
 	// fails or is slow (RFC 8767). Zero turns it off.
 	ServeStale time.Duration
-	// ServeStaleClientTimeout is how long a query for an expired answer waits
-	// on the refresh before the stale answer is returned. Zero waits for the
-	// refresh to finish or fail.
-	ServeStaleClientTimeout time.Duration
-	// CachePrefetch refreshes a popular answer before it expires.
-	CachePrefetch bool
 
 	// OnQuery receives a redacted record of each answered question. It may be nil.
 	OnQuery func(ui.Query)
@@ -538,11 +532,10 @@ func (s *Server) ensureRuntime() {
 			s.RateBurst = 1
 		}
 		s.limiter = newSourceLimiter(s.RatePerSec, s.RateBurst)
-		if s.answers == nil && s.DNSCache && s.AnswerCacheSize > 0 {
+		if s.answers == nil && s.AnswerCacheSize > 0 {
 			s.answers = newAnswerCache(s.AnswerCacheSize, s.AnswerMinTTL, s.AnswerMaxTTL, s.Metrics)
 			s.answers.staleFor = s.ServeStale
-			s.answers.staleWait = s.ServeStaleClientTimeout
-			s.answers.prefetch = s.CachePrefetch
+			s.answers.staleWait = constants.DefaultServeStaleClientTimeout
 		}
 	})
 }
