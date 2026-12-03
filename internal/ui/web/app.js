@@ -142,7 +142,6 @@ async function renderOverview() {
   const meta = $("#top-meta");
   clear(meta);
   meta.appendChild(el("div", c.version || "dev"));
-  meta.appendChild(el("div", c.image || "image not set"));
   meta.appendChild(el("div", "up " + dur(c.uptime_sec)));
   if (viewerText(c.viewer)) meta.appendChild(el("div", viewerText(c.viewer)));
   const panel = $("#overview");

@@ -17,6 +17,7 @@ import (
 	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
+	"tailscale.com/tailcfg"
 )
 
 // Config is the process configuration.
@@ -38,7 +39,6 @@ type Config struct {
 	CacheTTL            time.Duration
 	HTTPAddr            string
 	ListenAddrs         string
-	Service             string
 	AcceptRoutes        bool
 	Dial                string
 	DialSet             bool
@@ -151,8 +151,7 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.OverrideDNS, "override-dns", getenv("TSDNSPROXY_OVERRIDE_DNS"), "comma-separated default DNS servers")
 	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", env.duration("cache-ttl", "TSDNSPROXY_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", ":8080"), "address for /health, /ready, and /metrics")
-	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses")
-	fs.StringVar(&cfg.Service, "service", getenv("TSDNSPROXY_SERVICE"), "Tailscale Service to host, for example svc:dns")
+	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses; svc:dns or svc:dns@5353 also hosts a Tailscale Service")
 	fs.BoolVar(&cfg.AcceptRoutes, "accept-routes", env.bool("accept-routes", "TSDNSPROXY_ACCEPT_ROUTES"), "accept subnet routes")
 	fs.StringVar(&cfg.Dial, "dial", envOr(getenv, "TSDNSPROXY_DIAL", "tailnet"), "default backend dial mode: tailnet or direct")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
@@ -287,6 +286,9 @@ func (c Config) Validate() error {
 	}
 	if err := validList("ui-audit-groups", c.UIAuditGroups); err != nil {
 		return err
+	}
+	if _, err := ServiceListeners(c.ListenAddrs); err != nil {
+		return fmt.Errorf("listen-addrs: %w", err)
 	}
 	if _, err := ParseLogLevel(c.LogLevel); err != nil {
 		return err
@@ -521,4 +523,57 @@ func (e *envParser) err() error {
 		errs = append(errs, e.errs[name])
 	}
 	return errors.Join(errs...)
+}
+
+// ServiceListener is one Tailscale Service named in -listen-addrs. Name is
+// "svc:<label>". Port is the TCP port advertised to the tailnet.
+type ServiceListener struct {
+	Name string
+	Port uint16
+}
+
+// ParseServiceListener reads one -listen-addrs entry. ok is false when the
+// entry is not a Service. "service:" is accepted as "svc:", and a trailing
+// @port replaces TCP port 53.
+func ParseServiceListener(entry string) (svc ServiceListener, ok bool, err error) {
+	entry = strings.TrimSpace(entry)
+	var label string
+	switch {
+	case strings.HasPrefix(entry, "svc:"):
+		label = entry[len("svc:"):]
+	case strings.HasPrefix(entry, "service:"):
+		label = entry[len("service:"):]
+	default:
+		return ServiceListener{}, false, nil
+	}
+	name := "svc:" + strings.TrimSpace(label)
+	port := uint16(constants.DNSDefaultPort)
+	if at := strings.LastIndex(name, "@"); at >= 0 {
+		portStr := name[at+1:]
+		name = name[:at]
+		p, perr := strconv.Atoi(portStr)
+		if perr != nil || p <= 0 || p > 65535 {
+			return ServiceListener{}, true, fmt.Errorf("service %q has invalid port %q", entry, portStr)
+		}
+		port = uint16(p)
+	}
+	if verr := tailcfg.ServiceName(name).Validate(); verr != nil {
+		return ServiceListener{}, true, fmt.Errorf("service %q: %w", entry, verr)
+	}
+	return ServiceListener{Name: name, Port: port}, true, nil
+}
+
+// ServiceListeners returns the Services named in a -listen-addrs value.
+func ServiceListeners(listenAddrs string) ([]ServiceListener, error) {
+	var out []ServiceListener
+	for _, entry := range strings.Split(listenAddrs, ",") {
+		svc, ok, err := ParseServiceListener(entry)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, svc)
+		}
+	}
+	return out, nil
 }

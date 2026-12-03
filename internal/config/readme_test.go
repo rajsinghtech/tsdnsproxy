@@ -114,7 +114,7 @@ func sameDefault(readme, flagDefault string) bool {
 // TestK8sExamplesUseDocumentedEnv checks every TS_ and TSDNSPROXY_ variable
 // in the Kubernetes examples against the README flag table.
 func TestK8sExamplesUseDocumentedEnv(t *testing.T) {
-	known := map[string]bool{"TSDNSPROXY_IMAGE": true}
+	known := map[string]bool{}
 	for _, row := range readmeFlagTable(t) {
 		known[row.env] = true
 	}
