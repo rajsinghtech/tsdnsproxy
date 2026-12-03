@@ -87,9 +87,6 @@ type answerCache struct {
 	// staleWait is how long a query waits on a refresh before it gets the
 	// stale answer. Zero waits for the refresh to finish or fail.
 	staleWait time.Duration
-	// prefetch refreshes an answer in the background when a hit finds less
-	// than a tenth of its lifetime left.
-	prefetch bool
 
 	mu      sync.Mutex
 	items   map[answerKey]*answerEntry
@@ -210,7 +207,7 @@ func (c *answerCache) resolve(ctx context.Context, q *dnsmessage.Message, key an
 		c.order.MoveToFront(e.elem)
 		raw, stored := e.raw, e.stored
 		var pf *answerFlight
-		if c.prefetch && !e.failed && c.flights[key] == nil && (e.expires.Sub(now))*10 < e.expires.Sub(e.stored) {
+		if !e.failed && c.flights[key] == nil && (e.expires.Sub(now))*10 < e.expires.Sub(e.stored) {
 			pf = c.startFlightLocked(key)
 		}
 		c.mu.Unlock()

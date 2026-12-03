@@ -20,7 +20,7 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.HTTPAddr != ":8080" || cfg.RateLimit != 0 {
 		t.Fatalf("%+v", cfg)
 	}
-	if !cfg.DNSCache || cfg.AnswerCacheSize != 4096 || cfg.AnswerMinTTL != 5*time.Second || cfg.AnswerMaxTTL != time.Hour {
+	if cfg.AnswerCacheSize != 4096 || cfg.AnswerMinTTL != 5*time.Second || cfg.AnswerMaxTTL != time.Hour {
 		t.Fatalf("answer cache defaults %+v", cfg)
 	}
 	if cfg.UIAddr != ":80" || cfg.UIHistory != 1000 || cfg.UICap != "" || cfg.UIAuditCap != "" {
@@ -41,18 +41,16 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.UpstreamTimeout != 2*time.Second || cfg.UpstreamRetries != 1 {
 		t.Fatalf("upstream defaults %+v", cfg)
 	}
-	if cfg.ServeStale != time.Hour || cfg.ServeStaleClient != 1800*time.Millisecond || cfg.CachePrefetch {
+	if cfg.ServeStale != time.Hour {
 		t.Fatalf("stale defaults %+v", cfg)
 	}
 }
 
 func TestParseUpstreamAndStale(t *testing.T) {
 	env := map[string]string{
-		"TSDNSPROXY_UPSTREAM_TIMEOUT":           "500ms",
-		"TSDNSPROXY_UPSTREAM_RETRIES":           "3",
-		"TSDNSPROXY_SERVE_STALE":                "24h",
-		"TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT": "0",
-		"TSDNSPROXY_CACHE_PREFETCH":             "true",
+		"TSDNSPROXY_UPSTREAM_TIMEOUT": "500ms",
+		"TSDNSPROXY_UPSTREAM_RETRIES": "3",
+		"TSDNSPROXY_SERVE_STALE":      "24h",
 	}
 	cfg, err := parse([]string{"-upstream-retries", "0"}, func(k string) string { return env[k] })
 	if err != nil {
@@ -61,7 +59,7 @@ func TestParseUpstreamAndStale(t *testing.T) {
 	if cfg.UpstreamTimeout != 500*time.Millisecond || cfg.UpstreamRetries != 0 {
 		t.Fatalf("upstream %+v", cfg)
 	}
-	if cfg.ServeStale != 24*time.Hour || cfg.ServeStaleClient != 0 || !cfg.CachePrefetch {
+	if cfg.ServeStale != 24*time.Hour {
 		t.Fatalf("stale %+v", cfg)
 	}
 	if cfg, err := parse([]string{"-serve-stale", "0"}, nil); err != nil || cfg.ServeStale != 0 {
@@ -131,7 +129,6 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-upstream-retries", "6"},
 		{"-serve-stale", "-1s"},
 		{"-serve-stale", "200h"},
-		{"-serve-stale-client-timeout", "-1s"},
 	}
 	for _, args := range cases {
 		if _, err := parse(args, nil); err == nil {
@@ -140,11 +137,8 @@ func TestParseRejectsBadValues(t *testing.T) {
 	}
 }
 
-func TestParseDNSCacheDisabled(t *testing.T) {
+func TestParseCacheOff(t *testing.T) {
 	cfg, err := parse(nil, func(k string) string {
-		if k == "TSDNSPROXY_DNS_CACHE" {
-			return "false"
-		}
 		if k == "TSDNSPROXY_CACHE_SIZE" {
 			return "0"
 		}
@@ -153,15 +147,13 @@ func TestParseDNSCacheDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DNSCache || cfg.AnswerCacheSize != 0 {
+	if cfg.AnswerCacheSize != 0 {
 		t.Fatalf("%+v", cfg)
 	}
-	off, err := parse([]string{"-dns-cache=false", "-cache-size", "10"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if off.DNSCache || off.AnswerCacheSize != 10 {
-		t.Fatalf("%+v", off)
+	for _, args := range [][]string{{"-dns-cache=false"}, {"-cache-prefetch"}, {"-serve-stale-client-timeout", "1s"}} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted a removed flag", args)
+		}
 	}
 	uiOff, err := parse([]string{"-ui-addr", "-"}, nil)
 	if err != nil {

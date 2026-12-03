@@ -16,7 +16,6 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 		{"TSDNSPROXY_UI_HISTORY", "1e3", "-ui-history"},
 		{"TSDNSPROXY_RATE_LIMIT", "ten", "-rate-limit: want a number"},
 		{"TSDNSPROXY_LOG_QUERIES", "maybe", "-log-queries: want true or false"},
-		{"TSDNSPROXY_DNS_CACHE", "enabled", "-dns-cache"},
 	} {
 		env := map[string]string{tc.key: tc.value}
 		_, err := parse(nil, func(k string) string { return env[k] })
