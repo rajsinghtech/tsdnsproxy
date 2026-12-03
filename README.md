@@ -444,6 +444,8 @@ golangci-lint run
 docker build -t tsdnsproxy:dev .
 ```
 
+Pull requests fail CI when a commit's author or committer email isn't a GitHub noreply address (`*@users.noreply.github.com`, or `noreply@github.com` for merges made on GitHub). Set `git config user.email` to your noreply address before committing.
+
 ## License
 
 [MIT](LICENSE)
