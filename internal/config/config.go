@@ -42,6 +42,7 @@ type Config struct {
 	CapName             string
 	RulesFile           string
 	RulesOnly           bool
+	RefuseUnmatched     bool
 	MaxInflight         int
 	MaxMessageBytes     int
 	MaxUDPBytes         int
@@ -102,6 +103,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.CapName, "cap-name", envOr(getenv, "TSDNSPROXY_CAP_NAME", grants.DefaultCapName), "capability name for DNS grants")
 	fs.StringVar(&cfg.RulesFile, "rules-file", getenv("TSDNSPROXY_RULES_FILE"), "JSON or HuJSON rules file")
 	fs.BoolVar(&cfg.RulesOnly, "rules-only", envBool(getenv, "TSDNSPROXY_RULES_ONLY"), "ignore ACL grants and use only the rules file")
+	fs.BoolVar(&cfg.RefuseUnmatched, "refuse-unmatched", envBool(getenv, "TSDNSPROXY_REFUSE_UNMATCHED"), "answer REFUSED for names that match no rule instead of forwarding")
 	fs.IntVar(&cfg.MaxInflight, "max-inflight", intEnv(getenv, "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
 	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", intEnv(getenv, "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
 	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", intEnv(getenv, "TSDNSPROXY_MAX_UDP_BYTES", 1232), "maximum UDP response size")

@@ -6,23 +6,24 @@ import "time"
 // Snapshot is the public configuration and runtime view.
 // It never includes auth keys, state-store contents, or raw secrets.
 type Snapshot struct {
-	Version        string     `json:"version"`
-	Image          string     `json:"image"`
-	UptimeSec      int64      `json:"uptime_sec"`
-	Started        time.Time  `json:"started"`
-	CapName        string     `json:"cap_name"`
-	RulesOnly      bool       `json:"rules_only"`
-	RulesUpdated   time.Time  `json:"rules_updated"`
-	HistoryEnabled bool       `json:"history_enabled"`
-	HistoryLimit   int        `json:"history_limit"`
-	ViewCap        string     `json:"view_cap"`
-	AuditCap       string     `json:"audit_cap"`
-	Viewer         Viewer     `json:"viewer,omitempty"`
-	Listeners      []Listener `json:"listeners"`
-	Service        Service    `json:"service"`
-	Caches         Caches     `json:"caches"`
-	Rules          []Rule     `json:"rules"`
-	Backends       []Backend  `json:"backends"`
+	Version         string     `json:"version"`
+	Image           string     `json:"image"`
+	UptimeSec       int64      `json:"uptime_sec"`
+	Started         time.Time  `json:"started"`
+	CapName         string     `json:"cap_name"`
+	RulesOnly       bool       `json:"rules_only"`
+	RefuseUnmatched bool       `json:"refuse_unmatched"`
+	RulesUpdated    time.Time  `json:"rules_updated"`
+	HistoryEnabled  bool       `json:"history_enabled"`
+	HistoryLimit    int        `json:"history_limit"`
+	ViewCap         string     `json:"view_cap"`
+	AuditCap        string     `json:"audit_cap"`
+	Viewer          Viewer     `json:"viewer,omitempty"`
+	Listeners       []Listener `json:"listeners"`
+	Service         Service    `json:"service"`
+	Caches          Caches     `json:"caches"`
+	Rules           []Rule     `json:"rules"`
+	Backends        []Backend  `json:"backends"`
 }
 
 // Listener is one bound DNS socket.

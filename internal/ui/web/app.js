@@ -166,6 +166,7 @@ async function renderRules() {
   const panel = $("#rules");
   clear(panel);
   panel.appendChild(el("p", c.rules_only ? "Rules file only. ACL grants are ignored." : "Rules from the file apply to every peer unless a grant replaces the same name.", "muted"));
+  if (c.refuse_unmatched) panel.appendChild(el("p", "Names that match no rule are refused, not forwarded.", "muted"));
   panel.appendChild(table(["Domain", "Source", "Policy", "Backends"], (c.rules || []).map(ruleCells)));
 }
 

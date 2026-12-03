@@ -33,6 +33,9 @@ func (s *Server) matchRule(qname string, cfgs []grants.GrantConfig) ruleMatch {
 	}
 	domain, grant, ok := s.GrantParser.FindBestMatch(grants.NormalizeDomain(qname), cfgs)
 	if !ok {
+		if s.RefuseUnmatched {
+			return ruleMatch{rule: metrics.RuleDefault, kind: "refuse"}
+		}
 		return ruleMatch{rule: metrics.RuleDefault, kind: metrics.RuleDefault}
 	}
 	return ruleMatch{rule: domain, kind: ruleKind(grant)}

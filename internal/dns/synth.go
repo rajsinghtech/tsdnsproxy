@@ -184,3 +184,19 @@ func ipNamesStatus(query *dnsmessage.Message, rcode dnsmessage.RCode, answers, a
 	}
 	return resp.Pack()
 }
+
+// refusedResponse is REFUSED for a name this server does not serve.
+// It is not authoritative and carries no records.
+func refusedResponse(query *dnsmessage.Message) ([]byte, error) {
+	resp := dnsmessage.Message{
+		Header: dnsmessage.Header{
+			ID:               query.ID,
+			Response:         true,
+			OpCode:           query.OpCode,
+			RecursionDesired: query.RecursionDesired,
+			RCode:            dnsmessage.RCodeRefused,
+		},
+		Questions: query.Questions,
+	}
+	return resp.Pack()
+}
