@@ -169,8 +169,6 @@ type Viewer struct {
 	// GrantedCap is the capability that granted this viewer access.
 	// It is empty for a trusted-proxy viewer and when no capability matched.
 	GrantedCap string `json:"granted_cap,omitempty"`
-	// cidr is set when the TCP peer is in TrustedProxyCIDRs.
-	cidr bool
 }
 
 // Tally is a count of queries, including how many were refused.

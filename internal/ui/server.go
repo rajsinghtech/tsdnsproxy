@@ -294,24 +294,11 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 }
 
 // explainAny reports whether the viewer may explain answers for any peer.
-// That needs an audit rule the operator configured on purpose: a trusted-CIDR
-// viewer that passes the audit groups, a trusted-tag proxy user in
-// AuditGroups, or a direct tailnet viewer holding AuditCap. An empty audit
-// rule falling back to the view rule is not enough, so an arbitrary tailnet
-// peer cannot read another caller's rules through Lookup.
+// It is the audit rule, so an arbitrary tailnet peer cannot read another
+// caller's rules through Lookup.
 func (s *Server) explainAny(r *http.Request) bool {
-	v, err := s.authorizeQuiet(r, true)
-	if err != nil {
-		return false
-	}
-	switch {
-	case v.cidr:
-		return true
-	case v.ViaProxy:
-		return len(s.AuditGroups) > 0
-	default:
-		return s.AuditCap != "" && v.GrantedCap == s.AuditCap
-	}
+	_, err := s.authorizeQuiet(r, true)
+	return err == nil
 }
 
 // viewerAddr is the DNS client address a direct viewer connects from.
@@ -372,7 +359,6 @@ func (s *Server) check(r *http.Request, audit, quiet bool) (Viewer, error) {
 	if addr, ok := parseIP(ip); ok && prefixContains(s.TrustedProxyCIDRs, addr) {
 		parsed, perr := s.forwardedViewer(r)
 		parsed.ViaProxy = true
-		parsed.cidr = true
 		if perr != nil {
 			logProxy(parsed, false)
 			return Viewer{}, perr
@@ -408,7 +394,17 @@ func (s *Server) check(r *http.Request, audit, quiet bool) (Viewer, error) {
 	return s.finishAuth(viewer, caller, audit, trusted, logProxy)
 }
 
+// finishAuth applies the view rule, or the audit rule when audit is set.
+// Audit views need an audit rule configured on purpose: AuditCap for a direct
+// tailnet viewer, AuditGroups for a proxied viewer. Without one, nobody gets
+// them; the view rule is never used in its place.
 func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool, logProxy func(Viewer, bool)) (Viewer, error) {
+	if audit && ((proxied && len(s.AuditGroups) == 0) || (!proxied && s.AuditCap == "")) {
+		if proxied {
+			logProxy(viewer, false)
+		}
+		return Viewer{}, errors.New("no audit rule for this viewer")
+	}
 	capName := s.ViewCap
 	if audit && s.AuditCap != "" {
 		capName = s.AuditCap
