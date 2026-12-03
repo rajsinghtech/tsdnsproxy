@@ -42,46 +42,34 @@ import (
 // version is set with -ldflags "-X main.version=..." at release build time.
 var version = "dev"
 
-func getHostDNSServers() []string {
+// resolvConfPath is where the host resolvers are read from when
+// -override-dns is empty.
+const resolvConfPath = "/etc/resolv.conf"
+
+// readResolvConf returns the nameserver addresses in path, each with a port.
+// A missing file or one with no nameserver line is an error, so the proxy
+// never guesses resolvers.
+func readResolvConf(path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read host resolvers: %w; set -override-dns", err)
+	}
+	defer func() { _ = file.Close() }()
 	var servers []string
-
-	// Try to read from /etc/resolv.conf (Linux/Unix)
-	if file, err := os.Open("/etc/resolv.conf"); err == nil {
-		defer func() {
-			if err := file.Close(); err != nil {
-				log.Printf("failed to close /etc/resolv.conf: %v", err)
-			}
-		}()
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if strings.HasPrefix(line, "nameserver ") {
-				server := strings.TrimSpace(strings.TrimPrefix(line, "nameserver"))
-				servers = appendDNSServer(servers, server)
-			}
-		}
-		if len(servers) > 0 {
-			return servers
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) >= 2 && fields[0] == "nameserver" {
+			servers = appendDNSServer(servers, fields[1])
 		}
 	}
-
-	// Fallback to system DNS resolution
-	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer lookupCancel()
-	config, err := net.DefaultResolver.LookupNS(lookupCtx, ".")
-	if err == nil && len(config) > 0 {
-		for _, ns := range config {
-			host := strings.TrimSuffix(ns.Host, ".")
-			servers = appendDNSServer(servers, host)
-		}
-		if len(servers) > 0 {
-			return servers
-		}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-
-	// Final fallback to common public DNS
-	log.Println("warning: could not determine host DNS servers, falling back to 8.8.8.8:53")
-	return []string{"8.8.8.8:53"}
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("%s has no nameserver line; set -override-dns", path)
+	}
+	return servers, nil
 }
 
 func appendDNSServer(servers []string, host string) []string {
@@ -264,7 +252,10 @@ func main() {
 		log.Printf("state dir %s: %v", cfg.StateDir, err)
 	}
 
-	defaultServers := hostOrOverrideDNS(cfg.OverrideDNS)
+	defaultServers, err := hostOrOverrideDNS(cfg.OverrideDNS, resolvConfPath)
+	if err != nil {
+		log.Fatalf("default DNS servers: %v", err)
+	}
 	needRoutes, err := needsTailnetRoutes(cfg.AcceptRoutes, explicitDialTailnet(dialMode, cfg.DialSet), defaultServers, rules)
 	if err != nil {
 		log.Fatalf("backend dial: %v", err)
@@ -557,11 +548,16 @@ func main() {
 	}
 }
 
-func hostOrOverrideDNS(override string) []string {
-	if override == "" {
-		servers := getHostDNSServers()
+// hostOrOverrideDNS returns the default upstreams: -override-dns when set,
+// otherwise the nameservers in resolvConf.
+func hostOrOverrideDNS(override, resolvConf string) ([]string, error) {
+	if strings.TrimSpace(override) == "" {
+		servers, err := readResolvConf(resolvConf)
+		if err != nil {
+			return nil, err
+		}
 		log.Printf("using host DNS servers: %v", servers)
-		return servers
+		return servers, nil
 	}
 	var servers []string
 	for _, server := range strings.Split(override, ",") {
@@ -570,8 +566,11 @@ func hostOrOverrideDNS(override string) []string {
 			servers = append(servers, server)
 		}
 	}
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("override-dns %q lists no servers", override)
+	}
 	log.Printf("using override DNS servers: %v", servers)
-	return servers
+	return servers, nil
 }
 
 // explicitDialTailnet reports whether the operator set -dial or

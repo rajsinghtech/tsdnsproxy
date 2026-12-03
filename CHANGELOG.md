@@ -11,6 +11,8 @@
 - An upstream in backoff is asked after the healthy ones instead of being skipped. A lone upstream that failed once no longer fails every query until its backoff ends.
 - An expired cached answer is served for up to `1h` when the refresh fails or takes longer than `1.8s`. Set `-serve-stale=0` for the old behavior.
 - Authoritative `translateid` lookups no longer stop at a fixed 5 seconds. The upstream policy and `-query-timeout` bound them.
+- An environment value that does not parse now stops the process at startup with the variable, the value, and the flag it feeds, for example `TSDNSPROXY_CACHE_TTL="30" is not valid for -cache-ttl`. It used to fall back to the default silently. A flag set on the command line still wins over a bad environment value. Integers no longer accept trailing text such as `10abc`.
+- With `-override-dns` empty, a missing `/etc/resolv.conf` or one with no `nameserver` line stops the process at startup. It used to fall back to the root name servers and then to `8.8.8.8`. An `-override-dns` with no servers in it is rejected too.
 
 ### Added
 

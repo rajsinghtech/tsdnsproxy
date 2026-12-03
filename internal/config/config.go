@@ -2,12 +2,15 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +88,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	var cfg Config
 	fs := flag.NewFlagSet("tsdnsproxy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	env := &envParser{getenv: getenv, errs: map[string]error{}}
 
 	fs.StringVar(&cfg.AuthKey, "auth-key", getenv("TS_AUTHKEY"), "tailscale auth key (TS_AUTHKEY)")
 	fs.StringVar(&cfg.ClientID, "client-id", getenv("TS_CLIENT_ID"), "workload identity federation client ID; key attributes may follow as a query string, for example ?preauthorized=true")
@@ -100,39 +104,39 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.ControlURL, "control-url", getenv("TS_CONTROLURL"), "alternate control server URL")
 	fs.StringVar(&cfg.AdvertiseTags, "advertise-tags", getenv("TSDNSPROXY_ADVERTISE_TAGS"), "comma-separated ACL tags")
 	fs.StringVar(&cfg.OverrideDNS, "override-dns", getenv("TSDNSPROXY_OVERRIDE_DNS"), "comma-separated default DNS servers")
-	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", durationEnv(getenv, "TSDNSPROXY_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
+	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", env.duration("cache-ttl", "TSDNSPROXY_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", ":8080"), "address for /health, /ready, and /metrics")
 	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses")
 	fs.StringVar(&cfg.Service, "service", getenv("TSDNSPROXY_SERVICE"), "Tailscale Service to host, for example svc:dns")
-	fs.BoolVar(&cfg.AcceptRoutes, "accept-routes", envBool(getenv, "TSDNSPROXY_ACCEPT_ROUTES"), "accept subnet routes")
+	fs.BoolVar(&cfg.AcceptRoutes, "accept-routes", env.bool("accept-routes", "TSDNSPROXY_ACCEPT_ROUTES"), "accept subnet routes")
 	fs.StringVar(&cfg.Dial, "dial", envOr(getenv, "TSDNSPROXY_DIAL", "tailnet"), "default backend dial mode: tailnet or direct")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
-	fs.BoolVar(&cfg.LogQueries, "log-queries", envBool(getenv, "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
+	fs.BoolVar(&cfg.LogQueries, "log-queries", env.bool("log-queries", "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
 	fs.StringVar(&cfg.CapName, "cap-name", envOr(getenv, "TSDNSPROXY_CAP_NAME", grants.DefaultCapName), "capability name for DNS grants")
 	fs.StringVar(&cfg.RulesFile, "rules-file", getenv("TSDNSPROXY_RULES_FILE"), "JSON or HuJSON rules file")
-	fs.BoolVar(&cfg.RulesOnly, "rules-only", envBool(getenv, "TSDNSPROXY_RULES_ONLY"), "ignore ACL grants and use only the rules file")
-	fs.BoolVar(&cfg.RefuseUnmatched, "refuse-unmatched", envBool(getenv, "TSDNSPROXY_REFUSE_UNMATCHED"), "answer REFUSED for names that match no rule instead of forwarding")
-	fs.IntVar(&cfg.MaxInflight, "max-inflight", intEnv(getenv, "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
-	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", intEnv(getenv, "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
-	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", intEnv(getenv, "TSDNSPROXY_MAX_UDP_BYTES", 1232), "maximum UDP response size")
-	fs.Float64Var(&cfg.RateLimit, "rate-limit", floatEnv(getenv, "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
-	fs.IntVar(&cfg.RateBurst, "rate-burst", intEnv(getenv, "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
-	fs.DurationVar(&cfg.QueryTimeout, "query-timeout", durationEnv(getenv, "TSDNSPROXY_QUERY_TIMEOUT", constants.QueryTimeout), "timeout for one DNS query")
-	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", durationEnv(getenv, "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
-	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", intEnv(getenv, "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
-	fs.DurationVar(&cfg.ServeStale, "serve-stale", durationEnv(getenv, "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
-	fs.DurationVar(&cfg.ServeStaleClient, "serve-stale-client-timeout", durationEnv(getenv, "TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT", constants.DefaultServeStaleClientTimeout), "how long to wait on a refresh before serving the stale answer, 0 waits for the refresh")
-	fs.BoolVar(&cfg.CachePrefetch, "cache-prefetch", envBool(getenv, "TSDNSPROXY_CACHE_PREFETCH"), "refresh a cached answer in the background when a hit finds under 10% of its TTL left")
-	fs.BoolVar(&cfg.DNSCache, "dns-cache", envBoolDefault(getenv, "TSDNSPROXY_DNS_CACHE", true), "cache DNS answers")
-	fs.IntVar(&cfg.AnswerCacheSize, "cache-size", intEnv(getenv, "TSDNSPROXY_CACHE_SIZE", constants.DefaultAnswerCacheSize), "maximum cached DNS answers, 0 disables")
-	fs.DurationVar(&cfg.AnswerMinTTL, "cache-min-ttl", durationEnv(getenv, "TSDNSPROXY_CACHE_MIN_TTL", constants.DefaultAnswerMinTTL), "shortest time to keep a cached DNS answer")
-	fs.DurationVar(&cfg.AnswerMaxTTL, "cache-max-ttl", durationEnv(getenv, "TSDNSPROXY_CACHE_MAX_TTL", constants.DefaultAnswerMaxTTL), "longest time to keep a cached DNS answer")
+	fs.BoolVar(&cfg.RulesOnly, "rules-only", env.bool("rules-only", "TSDNSPROXY_RULES_ONLY"), "ignore ACL grants and use only the rules file")
+	fs.BoolVar(&cfg.RefuseUnmatched, "refuse-unmatched", env.bool("refuse-unmatched", "TSDNSPROXY_REFUSE_UNMATCHED"), "answer REFUSED for names that match no rule instead of forwarding")
+	fs.IntVar(&cfg.MaxInflight, "max-inflight", env.int("max-inflight", "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
+	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", env.int("max-message-bytes", "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
+	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", 1232), "maximum UDP response size")
+	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
+	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
+	fs.DurationVar(&cfg.QueryTimeout, "query-timeout", env.duration("query-timeout", "TSDNSPROXY_QUERY_TIMEOUT", constants.QueryTimeout), "timeout for one DNS query")
+	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", env.duration("upstream-timeout", "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
+	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", env.int("upstream-retries", "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
+	fs.DurationVar(&cfg.ServeStale, "serve-stale", env.duration("serve-stale", "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
+	fs.DurationVar(&cfg.ServeStaleClient, "serve-stale-client-timeout", env.duration("serve-stale-client-timeout", "TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT", constants.DefaultServeStaleClientTimeout), "how long to wait on a refresh before serving the stale answer, 0 waits for the refresh")
+	fs.BoolVar(&cfg.CachePrefetch, "cache-prefetch", env.bool("cache-prefetch", "TSDNSPROXY_CACHE_PREFETCH"), "refresh a cached answer in the background when a hit finds under 10% of its TTL left")
+	fs.BoolVar(&cfg.DNSCache, "dns-cache", env.boolDefault("dns-cache", "TSDNSPROXY_DNS_CACHE", true), "cache DNS answers")
+	fs.IntVar(&cfg.AnswerCacheSize, "cache-size", env.int("cache-size", "TSDNSPROXY_CACHE_SIZE", constants.DefaultAnswerCacheSize), "maximum cached DNS answers, 0 disables")
+	fs.DurationVar(&cfg.AnswerMinTTL, "cache-min-ttl", env.duration("cache-min-ttl", "TSDNSPROXY_CACHE_MIN_TTL", constants.DefaultAnswerMinTTL), "shortest time to keep a cached DNS answer")
+	fs.DurationVar(&cfg.AnswerMaxTTL, "cache-max-ttl", env.duration("cache-max-ttl", "TSDNSPROXY_CACHE_MAX_TTL", constants.DefaultAnswerMaxTTL), "longest time to keep a cached DNS answer")
 	fs.StringVar(&cfg.UIAddr, "ui-addr", envOr(getenv, "TSDNSPROXY_UI_ADDR", ":80"), "tailnet address for the status UI; empty or - disables it")
-	fs.IntVar(&cfg.UIHistory, "ui-history", intEnv(getenv, "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
+	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.StringVar(&cfg.UICap, "ui-cap", getenv("TSDNSPROXY_UI_CAP"), "capability required to open the UI; empty allows any identified tailnet peer")
 	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability a direct viewer needs to see peers, queries, and access; empty means no direct viewer can")
-	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", intEnv(getenv, "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
-	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", durationEnv(getenv, "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
+	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
+	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", env.duration("metrics-caller-window", "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
 	var proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
 	fs.StringVar(&cfg.UILocalAddr, "ui-local-addr", getenv("TSDNSPROXY_UI_LOCAL_ADDR"), "optional pod address for the status UI, for example 0.0.0.0:8081")
 	fs.StringVar(&proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
@@ -165,7 +169,11 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		if f.Name == "dial" {
 			cfg.DialSet = true
 		}
+		delete(env.errs, f.Name)
 	})
+	if err := env.err(); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -410,12 +418,25 @@ func envOr(getenv func(string) string, key, fallback string) string {
 	return fallback
 }
 
-func envBool(getenv func(string) string, key string) bool {
-	return envBoolDefault(getenv, key, false)
+// envParser reads typed environment defaults for flags. A value that does
+// not parse is recorded against its flag, and Parse reports it unless the
+// flag was also set on the command line.
+type envParser struct {
+	getenv func(string) string
+	errs   map[string]error
 }
 
-func envBoolDefault(getenv func(string) string, key string, fallback bool) bool {
-	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+func (e *envParser) fail(flagName, key, raw string, err error) {
+	e.errs[flagName] = fmt.Errorf("%s=%q is not valid for -%s: %w", key, raw, flagName, err)
+}
+
+func (e *envParser) bool(flagName, key string) bool {
+	return e.boolDefault(flagName, key, false)
+}
+
+func (e *envParser) boolDefault(flagName, key string, fallback bool) bool {
+	raw := strings.TrimSpace(e.getenv(key))
+	switch strings.ToLower(raw) {
 	case "":
 		return fallback
 	case "1", "true", "yes", "on":
@@ -423,42 +444,60 @@ func envBoolDefault(getenv func(string) string, key string, fallback bool) bool 
 	case "0", "false", "no", "off":
 		return false
 	default:
+		e.fail(flagName, key, raw, errors.New("want true or false"))
 		return fallback
 	}
 }
 
-func durationEnv(getenv func(string) string, key string, fallback time.Duration) time.Duration {
-	raw := strings.TrimSpace(getenv(key))
+func (e *envParser) duration(flagName, key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(e.getenv(key))
 	if raw == "" {
 		return fallback
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
+		e.fail(flagName, key, raw, err)
 		return fallback
 	}
 	return d
 }
 
-func intEnv(getenv func(string) string, key string, fallback int) int {
-	raw := strings.TrimSpace(getenv(key))
+func (e *envParser) int(flagName, key string, fallback int) int {
+	raw := strings.TrimSpace(e.getenv(key))
 	if raw == "" {
 		return fallback
 	}
-	var n int
-	if _, err := fmt.Sscan(raw, &n); err != nil {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		e.fail(flagName, key, raw, errors.New("want a whole number"))
 		return fallback
 	}
 	return n
 }
 
-func floatEnv(getenv func(string) string, key string, fallback float64) float64 {
-	raw := strings.TrimSpace(getenv(key))
+func (e *envParser) float(flagName, key string, fallback float64) float64 {
+	raw := strings.TrimSpace(e.getenv(key))
 	if raw == "" {
 		return fallback
 	}
-	var n float64
-	if _, err := fmt.Sscan(raw, &n); err != nil {
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		e.fail(flagName, key, raw, errors.New("want a number"))
 		return fallback
 	}
 	return n
+}
+
+// err reports the remaining bad values in flag name order.
+func (e *envParser) err() error {
+	names := make([]string, 0, len(e.errs))
+	for name := range e.errs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	errs := make([]error, 0, len(names))
+	for _, name := range names {
+		errs = append(errs, e.errs[name])
+	}
+	return errors.Join(errs...)
 }
