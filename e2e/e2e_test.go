@@ -513,6 +513,10 @@ func (r *run) functional(clients map[string]*tsnet.Server) {
 	r.healthChecks(o)
 	r.uiChecks(clients, v4, o)
 	r.uiViewChecks(clients, v4, dns4)
+	r.proxyAccessChecks(clients, v4, dnsGrant(r.markedGrant()))
+	if os.Getenv("E2E_ONLY") == "ui" {
+		return
+	}
 	r.latency(alice, dns4, fmt.Sprintf("127.0.0.1:%d", o.dnsPort))
 	r.grantParsing(alice, dns4, name)
 	r.lastGood(alice, dns4, o, name)
