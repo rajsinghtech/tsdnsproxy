@@ -121,8 +121,15 @@ func TestUpgrade(t *testing.T) {
 	_ = os.Chmod(r.dir, 0o755)
 
 	only := os.Getenv("E2E_ONLY")
+	if only == "removed" {
+		r.removedEnvChecks()
+		r.shippedFilesCheck()
+		return
+	}
 	if only == "" {
 		r.startupChecks()
+		r.removedEnvChecks()
+		r.shippedFilesCheck()
 	}
 
 	r.tn = StartTailnet(t)
@@ -804,6 +811,13 @@ func (r *run) manifestFlagSets(alice *tsnet.Server) {
 		got := fmt.Sprintf("ready=%v exited=%v", out.Ready, out.Exited)
 		if out.Exited {
 			got += ": " + lastLine(out.Logs)
+		}
+		if _, old := s.env["TSDNSPROXY_SERVICE"]; old && r.profile == profV121 {
+			r.rec("upgrade", s.id, s.desc+" refuses to start and names the replacement for TSDNSPROXY_SERVICE",
+				"non-zero exit naming TSDNSPROXY_LISTEN_ADDRS", got,
+				out.Exited && out.ExitCode > 0 && strings.Contains(out.Logs, "TSDNSPROXY_SERVICE") && strings.Contains(out.Logs, "LISTEN_ADDRS"))
+			Remove(cname)
+			continue
 		}
 		r.rec("upgrade", s.id, s.desc+" starts and becomes ready", "ready", got, out.Ready)
 		if out.Ready {

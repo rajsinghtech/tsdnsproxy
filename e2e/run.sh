@@ -30,5 +30,5 @@ fi
 DOCKER_BUILDKIT=1 docker build -f "$dockerfile" --build-arg "VERSION=e2e-$label-$sha" -t "tsdnsproxy-e2e:$label" "$wt"
 
 cd "$(dirname "$0")"
-E2E_IMAGE=tsdnsproxy-e2e:$label E2E_PROFILE=$profile E2E_LABEL=$label E2E_OUT=$out \
+E2E_SRC=$wt E2E_IMAGE=tsdnsproxy-e2e:$label E2E_PROFILE=$profile E2E_LABEL=$label E2E_OUT=$out \
 	go test -v -count=1 -timeout 40m -run TestUpgrade .
