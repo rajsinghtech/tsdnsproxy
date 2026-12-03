@@ -98,7 +98,7 @@ func (r *run) shippedFilesCheck() {
 	files, _ := filepath.Glob(filepath.Join(src, "k8s", "*.yaml"))
 	files = append(files, filepath.Join(src, "Dockerfile"))
 	sort.Strings(files)
-	var envHits, flagHits []string
+	var envHits, mentions, flagHits []string
 	removedFlags := []string{"service", "accept-routes", "dial", "dns-cache", "serve-stale-client-timeout", "cache-prefetch",
 		"query-timeout", "max-message-bytes", "metrics-caller-window", "rules-only", "refuse-unmatched", "cache-ttl",
 		"ui-cap", "ui-groups", "ui-audit-cap", "ui-audit-groups", "ui-trusted-proxy-cidrs", "ui-trusted-proxy-tags",
@@ -110,8 +110,12 @@ func (r *run) shippedFilesCheck() {
 		}
 		rel, _ := filepath.Rel(src, f)
 		for _, v := range removedEnv {
-			if regexp.MustCompile(`\b` + v.name + `\b`).Match(b) {
+			set := regexp.MustCompile(`(?m)^[^#\n]*(name:\s*["']?` + v.name + `["']?\s*$|\b` + v.name + `=|^\s*ENV\s[^#\n]*\b` + v.name + `\b)`)
+			switch {
+			case set.Match(b):
 				envHits = append(envHits, rel+": "+v.name)
+			case regexp.MustCompile(`\b` + v.name + `\b`).Match(b):
+				mentions = append(mentions, rel+": "+v.name)
 			}
 		}
 		for _, fl := range removedFlags {
@@ -125,6 +129,9 @@ func (r *run) shippedFilesCheck() {
 		got = fmt.Sprintf("scanned %d files; found %s", len(files), strings.Join(envHits, ", "))
 	}
 	r.rec("removed-env", "K1", "shipped k8s manifests and Dockerfile set no removed TSDNSPROXY_* variable", "none", got, len(envHits) == 0)
+	if len(mentions) > 0 {
+		r.add(Check{Area: "removed-env", ID: "K3", Name: "removed variables mentioned outside a setting (comments)", Expect: "none", Got: strings.Join(mentions, ", "), Status: "info"})
+	}
 	got = "none found"
 	if len(flagHits) > 0 {
 		got = strings.Join(flagHits, ", ")
