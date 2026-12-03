@@ -62,12 +62,3 @@ func ParseDashedIPv4(label string) (netip.Addr, error) {
 	}
 	return ip, nil
 }
-
-// FormatDashedIPv4 renders ip as d-d-d-d with no leading zeros.
-func FormatDashedIPv4(ip netip.Addr) (string, error) {
-	if !ip.Is4() {
-		return "", ErrLabel
-	}
-	b := ip.As4()
-	return fmt.Sprintf("%d-%d-%d-%d", b[0], b[1], b[2], b[3]), nil
-}

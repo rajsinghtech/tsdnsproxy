@@ -599,3 +599,9 @@ func messageID(raw []byte) (uint16, error) {
 	}
 	return msg.ID, nil
 }
+
+// lookup is resolve without a context. The boolean is true for a cached answer.
+func (c *answerCache) lookup(q *dnsmessage.Message, key answerKey, load func() ([]byte, error)) ([]byte, bool, error) {
+	raw, res, err := c.resolve(context.Background(), q, key, func(context.Context) ([]byte, error) { return load() })
+	return raw, res != cacheMiss, err
+}

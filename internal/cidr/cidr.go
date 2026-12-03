@@ -56,22 +56,6 @@ func Contains(prefixes []netip.Prefix, ip netip.Addr) bool {
 	return false
 }
 
-// MostSpecific returns the longest prefix that covers ip.
-func MostSpecific(prefixes []netip.Prefix, ip netip.Addr) (netip.Prefix, bool) {
-	var best netip.Prefix
-	found := false
-	for _, p := range prefixes {
-		if !p.Contains(ip) {
-			continue
-		}
-		if !found || p.Bits() > best.Bits() {
-			best = p
-			found = true
-		}
-	}
-	return best, found
-}
-
 // Permits reports whether ip is eligible under the policy.
 func (p Policy) Permits(ip netip.Addr) bool {
 	if !ip.IsValid() {
