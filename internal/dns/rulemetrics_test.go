@@ -88,6 +88,7 @@ func TestRuleKind(t *testing.T) {
 		{grants.DNSGrant{TranslateID: pint(-1)}, "forward"},
 		{grants.DNSGrant{TranslateID: pint(-1), Rewrite: "example.com"}, "rewrite"},
 		{grants.DNSGrant{Static: &grants.StaticConfig{}}, "static"},
+		{grants.DNSGrant{Service: "svc:app"}, "service"},
 		{grants.DNSGrant{IPNames: &grants.IPNamesConfig{}}, "ipnames"},
 		{grants.DNSGrant{Zone: &grants.ZoneConfig{}}, "zone"},
 	} {
@@ -105,7 +106,8 @@ func TestRuleKindAgreesAcrossReports(t *testing.T) {
 	  "plain.example.internal": {"dns": ["10.0.0.1:53"], "translateid": 0},
 	  "zone.example.com": {"dns": ["10.0.0.1:53"], "translateid": 7, "zone": {}},
 	  "app.example.internal": {"static": {"a": ["192.0.2.10"]}},
-	  "ip.example": {"ipnames": {"siteid": 1}}
+	  "ip.example": {"ipnames": {"siteid": 1}},
+	  "svc.example.internal": {"service": "svc:app"}
 	}`))
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +122,7 @@ func TestRuleKindAgreesAcrossReports(t *testing.T) {
 		"a.zone.example.com.":       "zone",
 		"app.example.internal.":     "static",
 		"10-0-0-1.ip.example.":      "ipnames",
+		"svc.example.internal.":     "service",
 	} {
 		if got := s.matchRule(name, cfgs).kind; got != want {
 			t.Errorf("%s: metrics kind %q, want %q", name, got, want)

@@ -46,6 +46,7 @@ func (s *Server) matchRule(qname string, cfgs []grants.GrantConfig) ruleMatch {
 const (
 	kindStatic        = "static"
 	kindIPNames       = "ipnames"
+	kindService       = "service"
 	kindZone          = "zone"
 	kindVia6          = "4via6"
 	kindAuthoritative = "authoritative"
@@ -61,6 +62,8 @@ func ruleKind(g grants.DNSGrant) string {
 		return kindStatic
 	case g.IPNames != nil:
 		return kindIPNames
+	case g.Service != "":
+		return kindService
 	case g.Zone != nil:
 		return kindZone
 	case g.Authoritative():

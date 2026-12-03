@@ -58,6 +58,7 @@ func (s *Server) Explain(ctx context.Context, req ui.LookupRequest) (ui.Lookup, 
 	if ok {
 		out.Matched = true
 		rule := ruleFrom(domain, grant, facts.source)
+		s.describeService(rule.ServiceVIP)
 		out.Rule = &rule
 		if grant.Rewrite != "" {
 			out.RewriteTo = strings.TrimSuffix(s.GrantParser.RewriteDomain(qname.String(), domain, grant.Rewrite), ".")

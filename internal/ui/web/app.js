@@ -57,7 +57,13 @@ function table(headers, rows) {
 }
 function join(list) { return (list || []).join(", "); }
 
+function serviceAnswer(s) {
+  if (!s.from) return s.name;
+  if (s.from === "upstream") return s.name + ", not in netmap, forwarded";
+  return s.name + (s.from === "netmap" ? " netmap " : " fallback ") + (s.resolved || []).join(" ");
+}
 function ruleTarget(r) {
+  if (r.service) return serviceAnswer(r.service);
   if (r.static) return [].concat(r.static.a || [], r.static.aaaa || []).join(" ");
   if (r.ipnames) return "site " + r.ipnames.site_id;
   return join(r.backends) || "default";
