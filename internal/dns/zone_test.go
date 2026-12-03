@@ -101,7 +101,7 @@ func zoneTestServer(t *testing.T, defaults []string) *Server {
 	t.Helper()
 	mgr, err := backend.NewManager(defaults, backend.Dialers{
 		Direct:  backend.HostDialer(),
-		Default: backend.DialDirect,
+		Tailnet: backend.HostDialer(),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

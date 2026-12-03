@@ -375,7 +375,7 @@ func TestManagerWithDefaults(t *testing.T) {
 
 func newTestManager(t *testing.T, servers []string) *Manager {
 	t.Helper()
-	m, err := NewManager(servers, Dialers{}, nil)
+	m, err := NewManager(servers, Dialers{Tailnet: HostDialer()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

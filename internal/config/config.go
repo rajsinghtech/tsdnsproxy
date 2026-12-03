@@ -39,9 +39,6 @@ type Config struct {
 	CacheTTL            time.Duration
 	HTTPAddr            string
 	ListenAddrs         string
-	AcceptRoutes        bool
-	Dial                string
-	DialSet             bool
 	LogLevel            string
 	LogQueries          bool
 	CapName             string
@@ -113,9 +110,6 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		cfg.UIAddr = ""
 	}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "dial" {
-			cfg.DialSet = true
-		}
 		delete(env.errs, f.Name)
 	})
 	if err := env.err(); err != nil {
@@ -152,8 +146,6 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.DurationVar(&cfg.CacheTTL, "cache-ttl", env.duration("cache-ttl", "TSDNSPROXY_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", ":8080"), "address for /health, /ready, and /metrics")
 	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses; svc:dns or svc:dns@5353 also hosts a Tailscale Service")
-	fs.BoolVar(&cfg.AcceptRoutes, "accept-routes", env.bool("accept-routes", "TSDNSPROXY_ACCEPT_ROUTES"), "accept subnet routes")
-	fs.StringVar(&cfg.Dial, "dial", envOr(getenv, "TSDNSPROXY_DIAL", "tailnet"), "default backend dial mode: tailnet or direct")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
 	fs.BoolVar(&cfg.LogQueries, "log-queries", env.bool("log-queries", "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
 	fs.StringVar(&cfg.CapName, "cap-name", envOr(getenv, "TSDNSPROXY_CAP_NAME", grants.DefaultCapName), "capability name for DNS grants")
@@ -198,9 +190,6 @@ func (c Config) Validate() error {
 	}
 	if err := grants.ValidateCapName(c.CapName); err != nil {
 		return fmt.Errorf("cap-name: %w", err)
-	}
-	if _, err := backend.ParseDialMode(c.Dial); err != nil {
-		return err
 	}
 	if c.CacheTTL <= 0 {
 		return fmt.Errorf("cache-ttl must be positive")

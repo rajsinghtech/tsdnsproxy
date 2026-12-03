@@ -89,8 +89,6 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-advertise-tags` | `TSDNSPROXY_ADVERTISE_TAGS` | empty |
 | `-listen-addrs` | `TSDNSPROXY_LISTEN_ADDRS` | `tailscale` |
 | `-override-dns` | `TSDNSPROXY_OVERRIDE_DNS` | host resolvers |
-| `-dial` | `TSDNSPROXY_DIAL` | `tailnet` |
-| `-accept-routes` | `TSDNSPROXY_ACCEPT_ROUTES` | `false` |
 | `-cap-name` | `TSDNSPROXY_CAP_NAME` | `rajsingh.info/cap/tsdnsproxy` |
 | `-rules-file` | `TSDNSPROXY_RULES_FILE` | empty |
 | `-rules-only` | `TSDNSPROXY_RULES_ONLY` | `false` |
@@ -391,11 +389,11 @@ A rule can set its own `timeout` and `retries`:
 
 ## Dialing
 
-A bare address uses `-dial`. The default is `tailnet`, which dials with `tsnet.Server.Dial`. `direct` dials on the host network. A `tailnet://` or `direct://` prefix on one address wins. UDP is tried first. TCP is used when UDP fails or the UDP answer has `TC` set.
+A bare address dials with `tsnet.Server.Dial`, which reaches tailnet addresses over the tailnet and other addresses over the host network. `direct://` always dials on the host network. UDP is tried first. TCP is used when UDP fails or the UDP answer has `TC` set.
 
 `tailnet://10.0.0.53` is port 53. An unknown scheme is rejected.
 
-Subnet routes stay off for a bare address under the default. `RouteAll` is set only when `-accept-routes` is set, when `-dial tailnet` or `TSDNSPROXY_DIAL=tailnet` is set explicitly, or when a backend uses `tailnet://`. A grant or rules reload that adds `tailnet://` does that on the first dial.
+Subnet routes stay off for a bare address. `RouteAll` is set only when an upstream uses `tailnet://`. A grant or rules reload that adds `tailnet://` does that on the first dial.
 
 ## Tailscale Service
 

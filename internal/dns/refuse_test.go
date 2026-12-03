@@ -48,7 +48,7 @@ func refuseServer(t *testing.T, ruleUpstream, defaultUpstream string, refuse boo
 	t.Helper()
 	mgr, err := backend.NewManager([]string{defaultUpstream}, backend.Dialers{
 		Direct:  backend.HostDialer(),
-		Default: backend.DialDirect,
+		Tailnet: backend.HostDialer(),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

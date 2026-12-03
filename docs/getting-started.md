@@ -76,7 +76,7 @@ Notes:
 
 - Grant 4 must have the proxy node as `dst`. tsdnsproxy looks up the client with whois and reads the capabilities the client holds toward the proxy node.
 - The key `example.com/cap/dns` must equal `-cap-name` exactly. The program default is a different name (see the `-cap-name` row in the [README](../README.md#configuration)), so set the flag in step 3.
-- `tailnet://` makes the proxy accept subnet routes before it dials `10.0.0.53`. A bare `10.0.0.53:53` does not, unless `-accept-routes` is set. See [Dialing](../README.md#dialing).
+- `tailnet://` makes the proxy accept subnet routes before it dials `10.0.0.53`. A bare `10.0.0.53:53` does not. See [Dialing](../README.md#dialing).
 - `translateid: 1` makes the proxy answer itself: AAAA queries get the site 1 address, and A queries for translated names get no answer.
 - `allowips` should match the range the subnet router advertises for this site. See [4via6.md](4via6.md#match-allowips-to-the-advertised-route).
 

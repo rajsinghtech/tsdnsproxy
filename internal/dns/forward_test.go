@@ -47,7 +47,7 @@ func forwardServer(t *testing.T, upstream string) *Server {
 	t.Helper()
 	mgr, err := backend.NewManager(nil, backend.Dialers{
 		Direct:  backend.HostDialer(),
-		Default: backend.DialDirect,
+		Tailnet: backend.HostDialer(),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
