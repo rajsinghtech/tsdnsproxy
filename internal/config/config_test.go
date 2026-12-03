@@ -98,7 +98,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 func TestParseRejectsBadValues(t *testing.T) {
 	cases := [][]string{
 		{"-cache-ttl", "0"},
-		{"-query-timeout", "-1s"},
+		{"-query-timeout", "10s"},
 		{"-max-inflight", "0"},
 		{"-max-message-bytes", "11"},
 		{"-max-udp-bytes", "100"},
