@@ -46,7 +46,6 @@ type Config struct {
 	Grants              bool
 	Unmatched           string
 	MaxInflight         int
-	MaxMessageBytes     int
 	MaxUDPBytes         int
 	RateLimit           float64
 	RateBurst           int
@@ -69,7 +68,6 @@ type Config struct {
 	UILocalAddr         string
 	UITrustedProxyCIDRs []netip.Prefix
 	MetricsRuleLimit    int
-	MetricsCallerWindow time.Duration
 }
 
 // Values of -unmatched.
@@ -161,7 +159,6 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.BoolVar(&cfg.Grants, "grants", env.boolDefault("grants", "TSDNSPROXY_GRANTS", true), "read DNS rules from ACL grants; false uses only the rules file")
 	fs.StringVar(&cfg.Unmatched, "unmatched", envOr(getenv, "TSDNSPROXY_UNMATCHED", UnmatchedForward), "names that match no rule: forward to the default upstreams, or refuse")
 	fs.IntVar(&cfg.MaxInflight, "max-inflight", env.int("max-inflight", "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
-	fs.IntVar(&cfg.MaxMessageBytes, "max-message-bytes", env.int("max-message-bytes", "TSDNSPROXY_MAX_MESSAGE_BYTES", constants.DNSMaxMessageSize), "maximum accepted DNS message size")
 	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", constants.DefaultMaxUDP), "maximum UDP response size")
 	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
 	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
@@ -176,7 +173,6 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.UICap, "ui-cap", getenv("TSDNSPROXY_UI_CAP"), "capability required to open the UI; empty allows any identified tailnet peer")
 	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability a direct viewer needs to see peers, queries, and access; empty means no direct viewer can")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
-	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", env.duration("metrics-caller-window", "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
 	fs.StringVar(&cfg.UILocalAddr, "ui-local-addr", getenv("TSDNSPROXY_UI_LOCAL_ADDR"), "optional pod address for the status UI, for example 0.0.0.0:8081")
 	fs.StringVar(&raw.proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
 	fs.StringVar(&raw.proxyTags, "ui-trusted-proxy-tags", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_TAGS"), "comma-separated tags whose nodes may forward UI identity headers")
@@ -210,9 +206,6 @@ func (c Config) Validate() error {
 	if c.MaxInflight < 1 {
 		return fmt.Errorf("max-inflight must be at least 1")
 	}
-	if c.MaxMessageBytes < 12 || c.MaxMessageBytes > constants.DNSMaxMessageSize {
-		return fmt.Errorf("max-message-bytes must be between 12 and %d", constants.DNSMaxMessageSize)
-	}
 	if c.MaxUDPBytes < 512 || c.MaxUDPBytes > constants.DNSMaxMessageSize {
 		return fmt.Errorf("max-udp-bytes must be between 512 and %d", constants.DNSMaxMessageSize)
 	}
@@ -236,9 +229,6 @@ func (c Config) Validate() error {
 	}
 	if c.MetricsRuleLimit < 1 {
 		return fmt.Errorf("metrics-rule-limit must be at least 1")
-	}
-	if c.MetricsCallerWindow <= 0 {
-		return fmt.Errorf("metrics-caller-window must be positive")
 	}
 	if c.UIHistory < 0 {
 		return fmt.Errorf("ui-history must be zero or positive")

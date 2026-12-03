@@ -183,7 +183,7 @@ func main() {
 		st := grantCheck.Status()
 		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
 	}}
-	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit, CallerWindow: cfg.MetricsCallerWindow})
+	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit})
 	proxyMetrics.WatchGrants(func() metrics.GrantView {
 		st := grantCheck.Status()
 		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
@@ -354,7 +354,6 @@ func main() {
 		RefuseUnmatched: cfg.RefuseUnmatched(),
 		MaxUDP:          cfg.MaxUDPBytes,
 		MaxInflight:     cfg.MaxInflight,
-		MaxMessage:      cfg.MaxMessageBytes,
 		RatePerSec:      cfg.RateLimit,
 		RateBurst:       cfg.RateBurst,
 		AnswerCacheSize: cfg.AnswerCacheSize,
