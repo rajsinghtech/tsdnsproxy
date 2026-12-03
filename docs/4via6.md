@@ -91,17 +91,18 @@ For an authoritative rule (`translateid` 1 through 65535), an address that is no
 
 So `web.example.internal` at `192.0.2.10` still works for IPv4 clients, and returns nothing for AAAA.
 
-Other things that differ from plain forwarding in authoritative mode (`handleAuthoritative4via6`, `resolveToIPv4`):
+Other things that differ from plain forwarding in authoritative mode (`handleAuthoritative4via6`):
 
 - The proxy asks the upstream for A, even for an AAAA query. The upstream's own AAAA records are ignored.
-- Only the first A record is used. `10.1.2.3` and `10.1.2.4` for one name give one AAAA.
-- Answers have a fixed TTL of 300 seconds, whatever the upstream TTL was.
-- An upstream NXDOMAIN, or a name with no A record (for example AAAA only), is SERVFAIL, not NXDOMAIN.
-- Other types, such as MX or TXT, are NOERROR with no records.
+- Every A record is used. `10.1.2.3` and `10.1.2.4` for one name give two AAAA records.
+- Answers keep the upstream TTL.
+- An upstream NXDOMAIN is NXDOMAIN. A name with no A record (for example AAAA only) is NOERROR with no records. Both carry the upstream SOA, so they can be cached.
+- An upstream SERVFAIL, REFUSED, or timeout is SERVFAIL.
+- Other types, such as MX or TXT, are NOERROR with no records and are not sent upstream.
 
-A `zone` rule behaves differently: it keeps every A record and the upstream TTL, and an empty or failed answer goes to the fallback resolvers, so NXDOMAIN stays NXDOMAIN. See [Zone forwarding](../README.md#zone-forwarding).
+A `zone` rule differs in that an empty or failed answer goes to the fallback resolvers, and other types are forwarded. See [Zone forwarding](../README.md#zone-forwarding).
 
-`translateid: 0` is authoritative without translation. A returns the first upstream A. AAAA returns the first upstream AAAA, and a name with no AAAA is SERVFAIL.
+`translateid: 0` is authoritative without translation. A returns the upstream A records and AAAA the upstream AAAA records, with the same NXDOMAIN and NODATA handling.
 
 ## CIDR keys
 

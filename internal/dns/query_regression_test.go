@@ -29,11 +29,11 @@ func TestResolveRejectsOverlongName(t *testing.T) {
 		t.Fatalf("fixture length = %d, want > 255", len(name))
 	}
 
-	if _, err := server.resolveToIPv4(context.Background(), name, []string{"10.0.0.1:53"}); err == nil {
-		t.Fatal("resolveToIPv4 returned nil error for an overlong name")
-	}
-	if _, err := server.resolveToIPv6(context.Background(), name, []string{"10.0.0.1:53"}); err == nil {
-		t.Fatal("resolveToIPv6 returned nil error for an overlong name")
+	grant := &grants.DNSGrant{DNS: []string{"10.0.0.1:53"}}
+	for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		if _, err := server.authoritativeAsk(context.Background(), name, "example.internal", grant, qtype); err == nil {
+			t.Fatalf("authoritativeAsk %v returned nil error for an overlong name", qtype)
+		}
 	}
 }
 
@@ -234,8 +234,8 @@ func TestProcessQueryTranslateIDModes(t *testing.T) {
 			if tc.wantAnswers > 0 && resp.Answers[0].Header.Type != tc.wantAnsType {
 				t.Fatalf("answer type = %v, want %v", resp.Answers[0].Header.Type, tc.wantAnsType)
 			}
-			if tc.wantAnsType == dnsmessage.TypeA && resp.Answers[0].Header.TTL != 300 {
-				t.Fatalf("TTL = %d, want 300", resp.Answers[0].Header.TTL)
+			if tc.wantAnsType == dnsmessage.TypeA && resp.Answers[0].Header.TTL != 60 {
+				t.Fatalf("TTL = %d, want the upstream 60", resp.Answers[0].Header.TTL)
 			}
 			if tc.wantVia {
 				aaaa, ok := resp.Answers[0].Body.(*dnsmessage.AAAAResource)
@@ -538,4 +538,69 @@ func readTCPMsg(t *testing.T, r io.Reader) []byte {
 		t.Fatalf("read payload: %v", err)
 	}
 	return buf
+}
+
+func TestAuthoritativePassesNegativeAnswers(t *testing.T) {
+	const ttl, minimum = 900, 120
+	backend := &mockBackend{queryFunc: func(ctx context.Context, query []byte) ([]byte, error) {
+		var q dnsmessage.Message
+		if err := q.Unpack(query); err != nil {
+			return nil, err
+		}
+		name := q.Questions[0].Name.String()
+		switch {
+		case strings.HasPrefix(name, "missing."):
+			return packedNXDOMAIN(q.ID, name, ttl, minimum), nil
+		case strings.HasPrefix(name, "broken."):
+			q.Response = true
+			q.RCode = dnsmessage.RCodeServerFailure
+			return q.Pack()
+		case strings.HasPrefix(name, "empty."):
+			raw := packedNXDOMAIN(q.ID, name, ttl, minimum)
+			var nodata dnsmessage.Message
+			if err := nodata.Unpack(raw); err != nil {
+				return nil, err
+			}
+			nodata.RCode = dnsmessage.RCodeSuccess
+			return nodata.Pack()
+		}
+		return packedA(q.ID, name, 45, [4]byte{10, 1, 2, 3}), nil
+	}}
+	for _, id := range []string{"0", "1"} {
+		server := serverWithGrants(t, []grants.GrantConfig{
+			mustGrant(t, `{"example.internal": {"dns": ["10.0.0.53:53"], "translateid": `+id+`}}`),
+		}, backend)
+		for _, tc := range []struct {
+			name  string
+			qtype dnsmessage.Type
+			rcode dnsmessage.RCode
+			soa   bool
+		}{
+			{"missing.example.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, true},
+			{"missing.example.internal.", dnsmessage.TypeAAAA, dnsmessage.RCodeNameError, true},
+			{"empty.example.internal.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, true},
+			{"empty.example.internal.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, true},
+			{"broken.example.internal.", dnsmessage.TypeA, dnsmessage.RCodeServerFailure, false},
+		} {
+			msg := &dnsmessage.Message{Questions: []dnsmessage.Question{{
+				Name: dnsmessage.MustNewName(tc.name), Type: tc.qtype, Class: dnsmessage.ClassINET,
+			}}}
+			raw, err := server.processQuery(context.Background(), msg, server.serverGrants, netip.Addr{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := unpackMsg(t, raw)
+			if resp.RCode != tc.rcode || len(resp.Answers) != 0 {
+				t.Fatalf("translateid %s %s %v: rcode %v answers %d, want %v and none", id, tc.name, tc.qtype, resp.RCode, len(resp.Answers), tc.rcode)
+			}
+			if got := len(resp.Authorities) == 1 && resp.Authorities[0].Header.Type == dnsmessage.TypeSOA; got != tc.soa {
+				t.Fatalf("translateid %s %s %v: authorities %+v", id, tc.name, tc.qtype, resp.Authorities)
+			}
+			if tc.soa {
+				if got, ok := ttlSeconds(resp); !ok || got != minimum {
+					t.Fatalf("translateid %s %s %v: negative ttl %d %v, want %d", id, tc.name, tc.qtype, got, ok, minimum)
+				}
+			}
+		}
+	}
 }

@@ -1189,10 +1189,12 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	return response, nil
 }
 
-// handleAuthoritative4via6 handles 4via6 domains authoritatively without forwarding to backends
-// errSkipTranslate means the address must be returned unchanged.
-var errSkipTranslate = errors.New("skip translation")
-
+// handleAuthoritative4via6 answers a translateid rule from one upstream ask.
+// With translateid 0 the upstream A or AAAA records are returned as is. With
+// a positive id an AAAA query asks for A and each translated address becomes
+// a 4via6 AAAA, and an A query keeps only the addresses that are not
+// translated. Records keep the upstream TTL. NXDOMAIN and NODATA pass through
+// with the upstream SOA. Only a failed upstream is SERVFAIL.
 func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage.Message, grant *grants.DNSGrant, domain string, configs []grants.GrantConfig) ([]byte, error) {
 	if len(query.Questions) == 0 {
 		return nil, fmt.Errorf("no questions in query")
@@ -1201,164 +1203,137 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 	question := query.Questions[0]
 	response := dnsmessage.Message{
 		Header: dnsmessage.Header{
-			ID:                 query.ID,
-			Response:           true,
-			OpCode:             query.OpCode,
-			Authoritative:      true,
-			Truncated:          false,
-			RecursionDesired:   query.RecursionDesired,
-			RecursionAvailable: false,
-			RCode:              dnsmessage.RCodeSuccess,
+			ID:               query.ID,
+			Response:         true,
+			OpCode:           query.OpCode,
+			Authoritative:    true,
+			RecursionDesired: query.RecursionDesired,
+			RCode:            dnsmessage.RCodeSuccess,
 		},
 		Questions: query.Questions,
 	}
 
-	// Handle queries based on translateID:
-	// - translateID == 0: No translation, return backend A/AAAA records directly
-	// - translateID > 0: Translation enabled, return synthetic AAAA records, NODATA for A queries
 	siteID, ok := grant.ExplicitTranslateID()
 	if !ok || siteID < 0 || siteID > grants.MaxTranslateID {
 		s.Logf("rejecting authoritative grant: translateid outside 0-%d", grants.MaxTranslateID)
 		response.RCode = dnsmessage.RCodeServerFailure
 		return response.Pack()
 	}
-	if siteID == 0 {
-		// No translation mode: serve A and AAAA records directly from backend
-		switch question.Type {
-		case dnsmessage.TypeA:
-			// Resolve backend and return IPv4 directly
-			ipv4, err := s.resolveBackendIPv4(ctx, question.Name.String(), domain, grant)
-			if err != nil {
-				s.Logf("failed to resolve IPv4 for %s: %v", question.Name.String(), err)
-				response.RCode = dnsmessage.RCodeServerFailure
-			} else {
-				// Add A record to response
-				response.Answers = []dnsmessage.Resource{
-					{
-						Header: dnsmessage.ResourceHeader{
-							Name:  question.Name,
-							Type:  dnsmessage.TypeA,
-							Class: question.Class,
-							TTL:   300, // Default TTL
-						},
-						Body: &dnsmessage.AResource{
-							A: ipv4.As4(),
-						},
-					},
-				}
-				s.Logf("[v] authoritative A response for %s: %s", question.Name.String(), ipv4.String())
-			}
-		case dnsmessage.TypeAAAA:
-			// Resolve backend and return IPv6 directly (no 4via6 translation)
-			ipv6, err := s.resolveBackendIPv6(ctx, question.Name.String(), domain, grant)
-			if err != nil {
-				s.Logf("failed to resolve IPv6 for %s: %v", question.Name.String(), err)
-				response.RCode = dnsmessage.RCodeServerFailure
-			} else {
-				// Add AAAA record to response
-				response.Answers = []dnsmessage.Resource{
-					{
-						Header: dnsmessage.ResourceHeader{
-							Name:  question.Name,
-							Type:  dnsmessage.TypeAAAA,
-							Class: question.Class,
-							TTL:   300, // Default TTL
-						},
-						Body: &dnsmessage.AAAAResource{
-							AAAA: ipv6.As16(),
-						},
-					},
-				}
-				s.Logf("[v] authoritative AAAA response for %s: %s", question.Name.String(), ipv6.String())
-			}
-		default:
-			// For other query types, return NODATA (empty answer section)
-		}
-	} else {
-		// Translation mode. Addresses outside the grant's ranges are served unchanged.
-		switch question.Type {
-		case dnsmessage.TypeA:
-			ipv4, err := s.resolveBackendIPv4(ctx, question.Name.String(), domain, grant)
-			if err != nil {
-				s.Logf("failed to resolve IPv4 for %s: %v", question.Name.String(), err)
-				response.RCode = dnsmessage.RCodeServerFailure
-				break
-			}
-			if _, ok := s.translationTarget(ipv4, grant, configs); !ok {
-				response.Answers = []dnsmessage.Resource{aRecord(question, ipv4)}
-				s.Logf("[v] passthrough A for %s: %s", question.Name.String(), ipv4)
-			}
-		case dnsmessage.TypeAAAA:
-			via6Addr, err := s.createSynthetic4via6Address(ctx, question.Name.String(), domain, grant, configs)
-			if errors.Is(err, errSkipTranslate) {
-				s.Logf("[v] passthrough AAAA for %s: address excluded from translation", question.Name.String())
-			} else if err != nil {
-				s.Logf("failed to create synthetic address for %s: %v", question.Name.String(), err)
-				response.RCode = dnsmessage.RCodeServerFailure
-			} else {
-				response.Answers = []dnsmessage.Resource{
-					{
-						Header: dnsmessage.ResourceHeader{
-							Name:  question.Name,
-							Type:  dnsmessage.TypeAAAA,
-							Class: question.Class,
-							TTL:   300,
-						},
-						Body: &dnsmessage.AAAAResource{
-							AAAA: via6Addr.As16(),
-						},
-					},
-				}
-				s.Logf("[v] translated AAAA for %s: %s", question.Name.String(), via6Addr.String())
-			}
-		default:
-			// Other query types return NODATA.
-		}
+	if question.Type != dnsmessage.TypeA && question.Type != dnsmessage.TypeAAAA {
+		return response.Pack()
+	}
+	askType := question.Type
+	if siteID > 0 {
+		askType = dnsmessage.TypeA
+	}
+	upstream, err := s.authoritativeAsk(ctx, question.Name.String(), domain, grant, askType)
+	if err != nil {
+		s.Logf("authoritative %s %v: %v", question.Name, question.Type, err)
+		response.RCode = dnsmessage.RCodeServerFailure
+		return response.Pack()
+	}
+	switch upstream.RCode {
+	case dnsmessage.RCodeSuccess:
+	case dnsmessage.RCodeNameError:
+		response.RCode = dnsmessage.RCodeNameError
+		response.Authorities = soaRecords(upstream.Authorities)
+		return response.Pack()
+	default:
+		s.Logf("authoritative %s %v: upstream answered %v", question.Name, question.Type, upstream.RCode)
+		response.RCode = dnsmessage.RCodeServerFailure
+		return response.Pack()
 	}
 
+	found := false
+	for _, ans := range upstream.Answers {
+		ttl := ans.Header.TTL
+		switch body := ans.Body.(type) {
+		case *dnsmessage.AResource:
+			if askType != dnsmessage.TypeA {
+				continue
+			}
+			found = true
+			ip := netip.AddrFrom4(body.A)
+			if siteID == 0 {
+				response.Answers = append(response.Answers, aRecord(question, ip, ttl))
+				continue
+			}
+			site, translate := s.translationTarget(ip, grant, configs)
+			if question.Type == dnsmessage.TypeA {
+				if !translate {
+					response.Answers = append(response.Answers, aRecord(question, ip, ttl))
+				}
+				continue
+			}
+			if !translate {
+				continue
+			}
+			via, err := s.mapVia6(ip, site)
+			if err != nil {
+				continue
+			}
+			response.Answers = append(response.Answers, aaaaRecord(question, via, ttl))
+		case *dnsmessage.AAAAResource:
+			if askType != dnsmessage.TypeAAAA {
+				continue
+			}
+			found = true
+			response.Answers = append(response.Answers, aaaaRecord(question, netip.AddrFrom16(body.AAAA), ttl))
+		}
+	}
+	if !found {
+		response.Authorities = soaRecords(upstream.Authorities)
+	}
+	s.Logf("[v] authoritative %s %v: %d answers", question.Name, question.Type, len(response.Answers))
 	return response.Pack()
 }
 
-// resolveBackendIPv4 resolves a query domain to its backend IPv4 address
-func (s *Server) resolveBackendIPv4(ctx context.Context, queryDomain, grantDomain string, grant *grants.DNSGrant) (netip.Addr, error) {
-	// Determine what to resolve - use rewrite if available, otherwise resolve directly via backends
-	var targetDomain string
+// authoritativeAsk sends one qtype query for the rule's target name, after
+// rewrite, to the rule's upstreams.
+func (s *Server) authoritativeAsk(ctx context.Context, queryDomain, grantDomain string, grant *grants.DNSGrant, qtype dnsmessage.Type) (*dnsmessage.Message, error) {
+	target := queryDomain
 	if grant.Rewrite != "" {
-		targetDomain = s.GrantParser.RewriteDomain(queryDomain, grantDomain, grant.Rewrite)
-		s.Logf("[v] domain rewrite: %s -> %s", queryDomain, targetDomain)
-	} else {
-		targetDomain = queryDomain
-		s.Logf("[v] no rewrite, using original domain: %s", targetDomain)
+		target = s.GrantParser.RewriteDomain(queryDomain, grantDomain, grant.Rewrite)
 	}
-
-	// Ensure target domain has trailing dot for DNS resolution
-	if !strings.HasSuffix(targetDomain, ".") {
-		targetDomain += "."
+	if !strings.HasSuffix(target, ".") {
+		target += "."
 	}
-	s.Logf("[v] resolving backend domain: %s via DNS servers: %v", targetDomain, grant.DNS)
-
-	// Resolve the target domain to get IPv4 address
-	ipv4, err := s.resolveToIPv4(ctx, targetDomain, grant.DNS)
+	qname, err := newDNSName(target)
 	if err != nil {
-		s.Logf("failed to resolve %s via %v: %v", targetDomain, grant.DNS, err)
-		return netip.Addr{}, fmt.Errorf("failed to resolve %s: %w", targetDomain, err)
+		return nil, err
 	}
-	s.Logf("[v] resolved %s to IPv4: %s", targetDomain, ipv4)
-
-	return ipv4, nil
+	query := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 1, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: qname, Type: qtype, Class: dnsmessage.ClassINET}},
+	}
+	raw, err := query.Pack()
+	if err != nil {
+		return nil, fmt.Errorf("pack query: %w", err)
+	}
+	backends, err := s.BackendMgr.CreateBackends(grant.DNS)
+	if err != nil {
+		return nil, err
+	}
+	respRaw, err := s.askUpstream(ctx, backends, raw)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", target, err)
+	}
+	var resp dnsmessage.Message
+	if err := resp.Unpack(respRaw); err != nil {
+		return nil, fmt.Errorf("unpack response for %s: %w", target, err)
+	}
+	return &resp, nil
 }
 
-// createSynthetic4via6Address creates a synthetic 4via6 IPv6 address by resolving the backend service
-func (s *Server) createSynthetic4via6Address(ctx context.Context, queryDomain, grantDomain string, grant *grants.DNSGrant, configs []grants.GrantConfig) (netip.Addr, error) {
-	ipv4, err := s.resolveBackendIPv4(ctx, queryDomain, grantDomain, grant)
-	if err != nil {
-		return netip.Addr{}, err
+// soaRecords returns the SOA records in rs, so a negative answer can be cached.
+func soaRecords(rs []dnsmessage.Resource) []dnsmessage.Resource {
+	var out []dnsmessage.Resource
+	for _, rr := range rs {
+		if rr.Header.Type == dnsmessage.TypeSOA {
+			out = append(out, rr)
+		}
 	}
-	siteID, ok := s.translationTarget(ipv4, grant, configs)
-	if !ok {
-		return netip.Addr{}, errSkipTranslate
-	}
-	return s.mapVia6(ipv4, siteID)
+	return out
 }
 
 func (s *Server) mapVia6(ipv4 netip.Addr, siteID uint32) (netip.Addr, error) {
@@ -1407,191 +1382,18 @@ func siteIfPermitted(ip netip.Addr, grant grants.DNSGrant, prefixRule bool) (uin
 	return uint32(id), true
 }
 
-func aRecord(question dnsmessage.Question, ipv4 netip.Addr) dnsmessage.Resource {
+func aRecord(question dnsmessage.Question, ipv4 netip.Addr, ttl uint32) dnsmessage.Resource {
 	return dnsmessage.Resource{
-		Header: dnsmessage.ResourceHeader{
-			Name:  question.Name,
-			Type:  dnsmessage.TypeA,
-			Class: question.Class,
-			TTL:   300,
-		},
-		Body: &dnsmessage.AResource{A: ipv4.As4()},
+		Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: question.Class, TTL: ttl},
+		Body:   &dnsmessage.AResource{A: ipv4.As4()},
 	}
 }
 
-// resolveBackendIPv6 resolves a query domain to its backend IPv6 address
-func (s *Server) resolveBackendIPv6(ctx context.Context, queryDomain, grantDomain string, grant *grants.DNSGrant) (netip.Addr, error) {
-	// Determine what to resolve - use rewrite if available, otherwise resolve directly via backends
-	var targetDomain string
-	if grant.Rewrite != "" {
-		targetDomain = s.GrantParser.RewriteDomain(queryDomain, grantDomain, grant.Rewrite)
-		s.Logf("[v] domain rewrite: %s -> %s", queryDomain, targetDomain)
-	} else {
-		targetDomain = queryDomain
-		s.Logf("[v] no rewrite, using original domain: %s", targetDomain)
+func aaaaRecord(question dnsmessage.Question, ipv6 netip.Addr, ttl uint32) dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeAAAA, Class: question.Class, TTL: ttl},
+		Body:   &dnsmessage.AAAAResource{AAAA: ipv6.As16()},
 	}
-
-	// Ensure target domain has trailing dot for DNS resolution
-	if !strings.HasSuffix(targetDomain, ".") {
-		targetDomain += "."
-	}
-	s.Logf("[v] resolving backend domain: %s via DNS servers: %v", targetDomain, grant.DNS)
-
-	// Resolve the target domain to get IPv6 address
-	ipv6, err := s.resolveToIPv6(ctx, targetDomain, grant.DNS)
-	if err != nil {
-		s.Logf("failed to resolve %s via %v: %v", targetDomain, grant.DNS, err)
-		return netip.Addr{}, fmt.Errorf("failed to resolve %s: %w", targetDomain, err)
-	}
-	s.Logf("[v] resolved %s to IPv6: %s", targetDomain, ipv6)
-
-	return ipv6, nil
-}
-
-// resolveToIPv4 resolves a domain to an IPv4 address using the specified DNS servers
-func (s *Server) resolveToIPv4(ctx context.Context, domain string, dnsServers []string) (netip.Addr, error) {
-	s.Logf("[v] resolveToIPv4: creating A query for %s", domain)
-
-	qname, err := newDNSName(domain)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-
-	// Create a basic A query
-	query := dnsmessage.Message{
-		Header: dnsmessage.Header{
-			ID:               1, // Simple ID
-			RecursionDesired: true,
-		},
-		Questions: []dnsmessage.Question{
-			{
-				Name:  qname,
-				Type:  dnsmessage.TypeA,
-				Class: dnsmessage.ClassINET,
-			},
-		},
-	}
-
-	queryBytes, err := query.Pack()
-	if err != nil {
-		s.Logf("failed to pack A query for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("failed to pack query: %w", err)
-	}
-
-	// If no DNS servers specified, use nil to get default backends from BackendManager
-	if len(dnsServers) == 0 {
-		s.Logf("[v] packed A query for %s, using default DNS servers", domain)
-	} else {
-		s.Logf("[v] packed A query for %s, querying backends: %v", domain, dnsServers)
-	}
-
-	// Try each DNS server until we get a response
-	backends, err := s.BackendMgr.CreateBackends(dnsServers)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
-	if err != nil {
-		s.Logf("backend query failed for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("DNS resolution failed: %w", err)
-	}
-	s.Logf("[v] got response for %s (%d bytes)", domain, len(responseBytes))
-
-	// Parse response
-	var response dnsmessage.Message
-	if err := response.Unpack(responseBytes); err != nil {
-		s.Logf("failed to unpack response for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("failed to unpack response: %w", err)
-	}
-	s.Logf("[v] unpacked response for %s: %d answers, RCode=%v", domain, len(response.Answers), response.RCode)
-
-	// Extract IPv4 address from A records
-	for i, answer := range response.Answers {
-		s.Logf("[v] answer[%d]: Type=%v", i, answer.Header.Type)
-		if a, ok := answer.Body.(*dnsmessage.AResource); ok {
-			ipv4 := netip.AddrFrom4(a.A)
-			s.Logf("[v] found A record: %s", ipv4)
-			if ipv4.IsValid() {
-				return ipv4, nil
-			}
-		}
-	}
-
-	s.Logf("no valid IPv4 address found in response for %s", domain)
-	return netip.Addr{}, fmt.Errorf("no IPv4 address found in response for %s", domain)
-}
-
-// resolveToIPv6 resolves a domain to an IPv6 address using the specified DNS servers
-func (s *Server) resolveToIPv6(ctx context.Context, domain string, dnsServers []string) (netip.Addr, error) {
-	s.Logf("[v] resolveToIPv6: creating AAAA query for %s", domain)
-
-	qname, err := newDNSName(domain)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-
-	// Create a basic AAAA query
-	query := dnsmessage.Message{
-		Header: dnsmessage.Header{
-			ID:               1, // Simple ID
-			RecursionDesired: true,
-		},
-		Questions: []dnsmessage.Question{
-			{
-				Name:  qname,
-				Type:  dnsmessage.TypeAAAA,
-				Class: dnsmessage.ClassINET,
-			},
-		},
-	}
-
-	queryBytes, err := query.Pack()
-	if err != nil {
-		s.Logf("failed to pack AAAA query for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("failed to pack query: %w", err)
-	}
-
-	// If no DNS servers specified, use nil to get default backends from BackendManager
-	if len(dnsServers) == 0 {
-		s.Logf("[v] packed AAAA query for %s, using default DNS servers", domain)
-	} else {
-		s.Logf("[v] packed AAAA query for %s, querying backends: %v", domain, dnsServers)
-	}
-
-	// Try each DNS server until we get a response
-	backends, err := s.BackendMgr.CreateBackends(dnsServers)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
-	if err != nil {
-		s.Logf("backend query failed for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("DNS resolution failed: %w", err)
-	}
-	s.Logf("[v] got response for %s (%d bytes)", domain, len(responseBytes))
-
-	// Parse response
-	var response dnsmessage.Message
-	if err := response.Unpack(responseBytes); err != nil {
-		s.Logf("failed to unpack response for %s: %v", domain, err)
-		return netip.Addr{}, fmt.Errorf("failed to unpack response: %w", err)
-	}
-	s.Logf("[v] unpacked response for %s: %d answers, RCode=%v", domain, len(response.Answers), response.RCode)
-
-	// Extract IPv6 address from AAAA records
-	for i, answer := range response.Answers {
-		s.Logf("[v] answer[%d]: Type=%v", i, answer.Header.Type)
-		if aaaa, ok := answer.Body.(*dnsmessage.AAAAResource); ok {
-			ipv6 := netip.AddrFrom16(aaaa.AAAA)
-			s.Logf("[v] found AAAA record: %s", ipv6)
-			if ipv6.IsValid() {
-				return ipv6, nil
-			}
-		}
-	}
-
-	s.Logf("no valid IPv6 address found in response for %s", domain)
-	return netip.Addr{}, fmt.Errorf("no IPv6 address found in response for %s", domain)
 }
 
 func (s *Server) rewriteQuery(query *dnsmessage.Message, targetDomain, rewriteDomain string) (*dnsmessage.Message, error) {
