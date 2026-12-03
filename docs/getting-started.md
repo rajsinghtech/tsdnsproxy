@@ -154,7 +154,7 @@ ping -6 nas.example.internal
 
 If `dig @100.64.0.53` works but the name does not reach the host, DNS is done and the problem is routing. See [Route approved but name still fails](troubleshooting.md#route-approved-but-name-still-fails).
 
-The status UI on `http://tsdnsproxy/` (`-ui-addr`, default `:80`) shows the rule each peer gets. Its Lookup page, or `/api/lookup?name=nas.example.internal&type=AAAA&peer=100.64.0.7`, shows the rule a given client would hit without sending anything upstream.
+The status UI on `http://tsdnsproxy/` (`-ui-addr`, default `:80`) shows the loaded rules. Its Lookup page, or `/api/lookup?name=nas.example.internal&type=AAAA`, shows the rule your own address would hit without sending anything upstream. Peers, Queries, Access, and Lookup for another client's address need an audit rule: start the proxy with `-ui-audit-cap example.com/cap/dns/audit` and grant that capability to the admin's node.
 
 ## Next steps
 

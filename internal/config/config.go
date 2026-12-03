@@ -130,7 +130,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.UIAddr, "ui-addr", envOr(getenv, "TSDNSPROXY_UI_ADDR", ":80"), "tailnet address for the status UI; empty or - disables it")
 	fs.IntVar(&cfg.UIHistory, "ui-history", intEnv(getenv, "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.StringVar(&cfg.UICap, "ui-cap", getenv("TSDNSPROXY_UI_CAP"), "capability required to open the UI; empty allows any identified tailnet peer")
-	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability required to see peers, queries, and access; empty uses the UI rule")
+	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability a direct viewer needs to see peers, queries, and access; empty means no direct viewer can")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", intEnv(getenv, "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
 	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", durationEnv(getenv, "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
 	var proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
@@ -141,7 +141,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&nameHeader, "ui-name-header", envOr(getenv, "TSDNSPROXY_UI_NAME_HEADER", "Tailscale-User-Name"), "header with the proxied display name")
 	fs.StringVar(&groupsHeader, "ui-groups-header", envOr(getenv, "TSDNSPROXY_UI_GROUPS_HEADER", "X-Tailscale-Groups"), "header with comma-separated proxied groups")
 	fs.StringVar(&viewGroups, "ui-groups", getenv("TSDNSPROXY_UI_GROUPS"), "comma-separated groups allowed to open the UI")
-	fs.StringVar(&auditGroups, "ui-audit-groups", getenv("TSDNSPROXY_UI_AUDIT_GROUPS"), "comma-separated groups allowed to see peers, queries, and access; empty uses ui-groups")
+	fs.StringVar(&auditGroups, "ui-audit-groups", getenv("TSDNSPROXY_UI_AUDIT_GROUPS"), "comma-separated groups a proxied user needs to see peers, queries, and access; empty means no proxied user can")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
