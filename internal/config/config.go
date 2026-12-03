@@ -17,6 +17,7 @@ import (
 	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
+	"golang.org/x/net/http/httpguts"
 	"tailscale.com/tailcfg"
 )
 
@@ -61,7 +62,17 @@ type Config struct {
 	UIAuditors          []string
 	UITrustedProxyTags  []string
 	UITrustedProxyCIDRs []netip.Prefix
+	UIProxyLoginHeader  string
+	UIProxyNameHeader   string
+	UIProxyGroupsHeader string
 	MetricsRuleLimit    int
+}
+
+// proxyHeaderPresets maps -ui-proxy-headers to the login, name, and groups
+// header names a trusted proxy sends.
+var proxyHeaderPresets = map[string][3]string{
+	"tailscale": {"Tailscale-User-Login", "Tailscale-User-Name", "X-Tailscale-Groups"},
+	"caddy":     {"X-Tailscale-Login", "X-Tailscale-Name", "X-Tailscale-Groups"},
 }
 
 // Values of -unmatched.
@@ -111,6 +122,9 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	}
 	cfg.UITrustedProxyCIDRs = cidrs
 	cfg.UITrustedProxyTags = tags
+	if err := cfg.applyProxyHeaders(raw.proxyHeaders); err != nil {
+		return Config{}, err
+	}
 	if cfg.UIAddr == "-" {
 		cfg.UIAddr = ""
 	}
@@ -128,7 +142,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 
 // rawFlags holds flag values that Parse turns into typed Config fields.
 type rawFlags struct {
-	viewers, auditors, trustedProxies string
+	viewers, auditors, trustedProxies, proxyHeaders string
 }
 
 // registerFlags defines every flag on fs, with environment defaults from
@@ -171,6 +185,10 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&raw.viewers, "ui-viewers", getenv("TSDNSPROXY_UI_VIEWERS"), "comma-separated capabilities (containing /) and groups allowed to open the UI; empty allows any identified viewer")
 	fs.StringVar(&raw.auditors, "ui-auditors", getenv("TSDNSPROXY_UI_AUDITORS"), "comma-separated capabilities and groups allowed to see recent queries and look up any peer; empty allows nobody")
 	fs.StringVar(&raw.trustedProxies, "ui-trusted-proxies", getenv("TSDNSPROXY_UI_TRUSTED_PROXIES"), "comma-separated CIDRs and tag: names whose connections may forward UI identity headers; CIDRs also reach the UI on -http-addr")
+	fs.StringVar(&raw.proxyHeaders, "ui-proxy-headers", envOr(getenv, "TSDNSPROXY_UI_PROXY_HEADERS", "tailscale"), "identity header names a trusted proxy sends: tailscale (Tailscale-User-Login) or caddy (X-Tailscale-Login)")
+	fs.StringVar(&cfg.UIProxyLoginHeader, "ui-proxy-login-header", getenv("TSDNSPROXY_UI_PROXY_LOGIN_HEADER"), "login header from a trusted proxy; overrides -ui-proxy-headers")
+	fs.StringVar(&cfg.UIProxyNameHeader, "ui-proxy-name-header", getenv("TSDNSPROXY_UI_PROXY_NAME_HEADER"), "display name header from a trusted proxy; overrides -ui-proxy-headers")
+	fs.StringVar(&cfg.UIProxyGroupsHeader, "ui-proxy-groups-header", getenv("TSDNSPROXY_UI_PROXY_GROUPS_HEADER"), "comma-separated groups header from a trusted proxy; overrides -ui-proxy-headers")
 	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
 }
@@ -344,6 +362,32 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, []string, error) {
 		cidrs = append(cidrs, p)
 	}
 	return cidrs, tags, nil
+}
+
+// applyProxyHeaders fills the proxy identity header names left empty from
+// the -ui-proxy-headers preset and checks every name.
+func (c *Config) applyProxyHeaders(preset string) error {
+	names, ok := proxyHeaderPresets[strings.ToLower(strings.TrimSpace(preset))]
+	if !ok {
+		return fmt.Errorf("ui-proxy-headers %q is not tailscale or caddy", preset)
+	}
+	for i, h := range []struct {
+		flag  string
+		value *string
+	}{
+		{"ui-proxy-login-header", &c.UIProxyLoginHeader},
+		{"ui-proxy-name-header", &c.UIProxyNameHeader},
+		{"ui-proxy-groups-header", &c.UIProxyGroupsHeader},
+	} {
+		*h.value = strings.TrimSpace(*h.value)
+		if *h.value == "" {
+			*h.value = names[i]
+		}
+		if !httpguts.ValidHeaderFieldName(*h.value) {
+			return fmt.Errorf("%s %q is not a valid header name", h.flag, *h.value)
+		}
+	}
+	return nil
 }
 
 func splitList(raw string) []string {

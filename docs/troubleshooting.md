@@ -111,6 +111,13 @@ When the proxy is overloaded it drops queries instead, and logs `worker pool ful
 
 Restarting the proxy clears all of them. Devices and MagicDNS cache too.
 
+## The status page says forbidden behind a reverse proxy
+
+- The proxy must be in `-ui-trusted-proxies`, by tag or CIDR. Otherwise its identity headers are ignored and it is treated as a device of its own.
+- The proxy must send the login header tsdnsproxy reads. A missing or empty login header is denied. The log line `status ui viewer ... via proxy denied` shows what was read.
+- Header names differ between proxies. `-ui-proxy-headers caddy` reads `X-Tailscale-Login`, `X-Tailscale-Name`, and `X-Tailscale-Groups`. `-ui-proxy-login-header` and its siblings set any single name.
+- A proxied user also needs a group from `-ui-viewers` or `-ui-auditors` in the groups header, unless the proxy is a CIDR and `-ui-viewers` lists no groups.
+
 ## Rules file
 
 - A bad file at startup stops the process with `rules file: ...`.

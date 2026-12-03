@@ -18,13 +18,13 @@ import (
 var web embed.FS
 
 const (
-	// Identity headers read from a trusted proxy.
-	userHeader       = "Tailscale-User-Login"
-	nameHeader       = "Tailscale-User-Name"
-	groupsHeaderName = "X-Tailscale-Groups"
-	maxIdentityLen   = 256
-	maxGroupsHeader  = 2048
-	maxGroups        = 32
+	// Identity headers read from a trusted proxy when Server leaves them empty.
+	defaultLoginHeader  = "Tailscale-User-Login"
+	defaultNameHeader   = "Tailscale-User-Name"
+	defaultGroupsHeader = "X-Tailscale-Groups"
+	maxIdentityLen      = 256
+	maxGroupsHeader     = 2048
+	maxGroups           = 32
 	// recentQueries is how many queries the page shows.
 	recentQueries = 100
 )
@@ -66,6 +66,13 @@ type Server struct {
 	Auditors          []string
 	TrustedProxyTags  []string
 	TrustedProxyCIDRs []netip.Prefix
+	// LoginHeader, NameHeader, and GroupsHeader name the identity headers
+	// read from a trusted proxy. Empty means Tailscale-User-Login,
+	// Tailscale-User-Name, and X-Tailscale-Groups. Only these names are
+	// read, so the proxy must overwrite or strip client copies of them.
+	LoginHeader  string
+	NameHeader   string
+	GroupsHeader string
 	// Logf records a proxied viewer. It may be nil.
 	Logf func(format string, args ...any)
 }
@@ -470,22 +477,29 @@ func firstHeld(have, want []string) string {
 }
 
 func (s *Server) forwardedViewer(r *http.Request) (Viewer, error) {
-	login, ok := headerValue(r, userHeader, maxIdentityLen)
+	login, ok := headerValue(r, orDefault(s.LoginHeader, defaultLoginHeader), maxIdentityLen)
 	if !ok {
 		return Viewer{}, errors.New("bad user header")
 	}
 	if login == "" {
 		return Viewer{}, errors.New("missing user header")
 	}
-	name, ok := headerValue(r, nameHeader, maxIdentityLen)
+	name, ok := headerValue(r, orDefault(s.NameHeader, defaultNameHeader), maxIdentityLen)
 	if !ok {
 		return Viewer{}, errors.New("bad name header")
 	}
-	groups, ok := groupsHeader(r, groupsHeaderName)
+	groups, ok := groupsHeader(r, orDefault(s.GroupsHeader, defaultGroupsHeader))
 	if !ok {
 		return Viewer{}, errors.New("bad groups header")
 	}
 	return Viewer{Login: login, Name: name, Groups: groups, ViaProxy: true}, nil
+}
+
+func orDefault(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	return v
 }
 
 func (s *Server) logProxy(v Viewer, allow bool) {

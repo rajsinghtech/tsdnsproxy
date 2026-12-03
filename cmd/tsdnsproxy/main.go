@@ -444,6 +444,9 @@ func main() {
 			Auditors:          cfg.UIAuditors,
 			TrustedProxyTags:  cfg.UITrustedProxyTags,
 			TrustedProxyCIDRs: cfg.UITrustedProxyCIDRs,
+			LoginHeader:       cfg.UIProxyLoginHeader,
+			NameHeader:        cfg.UIProxyNameHeader,
+			GroupsHeader:      cfg.UIProxyGroupsHeader,
 			Logf: func(format string, args ...any) {
 				slog.Info(fmt.Sprintf(format, args...))
 			},
