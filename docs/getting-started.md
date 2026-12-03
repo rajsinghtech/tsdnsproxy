@@ -116,7 +116,7 @@ Logs are JSON lines on stderr. Check the startup log:
 
 `/ready` on `-http-addr` (default `:8080`) returns 200 once the node is `Running` and a listener is bound.
 
-`-listen-addrs tailscale` binds port 53 on the node's first tailnet address, normally the IPv4 `100.x` one. Find it with `tailscale status` on any node, or in the admin console. This guide uses `100.64.0.53`.
+`-listen-addrs tailscale` binds port 53 on each of the node's tailnet addresses, the IPv4 `100.x` one and the IPv6 one. Find it with `tailscale status` on any node, or in the admin console. This guide uses `100.64.0.53`.
 
 ## 4. Split DNS
 

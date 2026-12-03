@@ -1158,6 +1158,11 @@ func TestServer_parseListenAddresses(t *testing.T) {
 			wantServices: []serviceConfig{{name: "svc:dns", port: 53}},
 		},
 		{
+			name:      "custom_addresses",
+			input:     "100.64.0.5,100.64.0.6:5353,fd7a:115c:a1e0::5,[fd7a:115c:a1e0::6],[fd7a:115c:a1e0::7]:5353",
+			wantAddrs: []string{"100.64.0.5:53", "100.64.0.6:5353", "[fd7a:115c:a1e0::5]:53", "[fd7a:115c:a1e0::6]:53", "[fd7a:115c:a1e0::7]:5353"},
+		},
+		{
 			name:         "empty_string",
 			input:        "",
 			wantAddrs:    nil,
@@ -1181,6 +1186,23 @@ func TestServer_parseListenAddresses(t *testing.T) {
 				t.Errorf("services = %v, want %v", services, tt.wantServices)
 			}
 		})
+	}
+}
+
+func TestParseListenAddressesTailscaleDualStack(t *testing.T) {
+	server := &Server{Logf: t.Logf}
+	status := &ipnstate.Status{Self: &ipnstate.PeerStatus{TailscaleIPs: []netip.Addr{
+		netip.MustParseAddr("100.64.0.1"),
+		netip.MustParseAddr("fd7a:115c:a1e0::1"),
+	}}}
+	addrs, _ := server.parseListenAddresses("tailscale", status)
+	if want := []string{"100.64.0.1:53", "[fd7a:115c:a1e0::1]:53"}; !equalStringSlices(addrs, want) {
+		t.Fatalf("addrs = %v, want %v", addrs, want)
+	}
+	for _, addr := range addrs {
+		if !server.shouldUseTSNet(addr) {
+			t.Errorf("%s does not use tsnet", addr)
+		}
 	}
 }
 
