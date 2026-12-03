@@ -27,26 +27,13 @@ type Endpoint struct {
 	Explicit bool
 }
 
-// Dialers holds the host and tailnet dialers plus the mode for a bare address.
+// Dialers holds the host and tailnet dialers. A bare address uses Tailnet.
 // TailnetRoutes is used only for an explicit tailnet:// address, so a bare
-// address under a tailnet default does not turn on subnet routes.
+// address does not turn on subnet routes.
 type Dialers struct {
 	Direct        DNSDialer
 	Tailnet       DNSDialer
 	TailnetRoutes DNSDialer
-	Default       DialMode
-}
-
-// ParseDialMode accepts direct or tailnet. An empty string is direct.
-func ParseDialMode(raw string) (DialMode, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", string(DialDirect):
-		return DialDirect, nil
-	case string(DialTailnet):
-		return DialTailnet, nil
-	default:
-		return "", fmt.Errorf("dial mode %q is not direct or tailnet", raw)
-	}
 }
 
 // ParseEndpoint reads one backend address.

@@ -11,13 +11,13 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Hostname != "tsdnsproxy" || cfg.Dial != "tailnet" || cfg.LogLevel != "info" || cfg.LogQueries {
+	if cfg.Hostname != "tsdnsproxy" || cfg.LogLevel != "info" || cfg.LogQueries {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.CacheTTL != 5*time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
 		t.Fatalf("defaults %+v", cfg)
 	}
-	if cfg.HTTPAddr != ":8080" || cfg.RateLimit != 0 || cfg.DialSet {
+	if cfg.HTTPAddr != ":8080" || cfg.RateLimit != 0 {
 		t.Fatalf("%+v", cfg)
 	}
 	if !cfg.DNSCache || cfg.AnswerCacheSize != 4096 || cfg.AnswerMinTTL != 5*time.Second || cfg.AnswerMaxTTL != time.Hour {
@@ -80,13 +80,13 @@ func TestParseEnvAndFlags(t *testing.T) {
 
 		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
-	cfg, err := parse([]string{"-hostname", "dns", "-dial", "tailnet", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
+	cfg, err := parse([]string{"-hostname", "dns", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
 		return env[k]
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AuthKey != "tskey-auth-example" || cfg.Hostname != "dns" || cfg.Dial != "tailnet" || !cfg.DialSet {
+	if cfg.AuthKey != "tskey-auth-example" || cfg.Hostname != "dns" {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.LogLevel != "debug" || !cfg.LogQueries || cfg.CacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
@@ -298,7 +298,6 @@ func TestParseRejectsStartupErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"-cap-name", "not a cap"},
 		{"-cap-name", " "},
-		{"-dial", "carrier-pigeon"},
 		{"-rules-only"},
 	} {
 		if _, err := parse(args, nil); err == nil {
@@ -354,5 +353,13 @@ func TestParseListenAddrsServices(t *testing.T) {
 	got, err := ServiceListeners("tailscale, svc:dns, service:alt@5353")
 	if err != nil || len(got) != 2 || got[1] != (ServiceListener{Name: "svc:alt", Port: 5353}) {
 		t.Fatalf("ServiceListeners = %+v, %v", got, err)
+	}
+}
+
+func TestParseRejectsRemovedDialFlags(t *testing.T) {
+	for _, args := range [][]string{{"-dial", "direct"}, {"-accept-routes"}} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted a removed flag", args)
+		}
 	}
 }

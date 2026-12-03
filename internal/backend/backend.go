@@ -50,7 +50,6 @@ type Manager struct {
 	direct          DNSDialer
 	tailnet         DNSDialer
 	tailnetRoutes   DNSDialer
-	defaultMode     DialMode
 	logf            func(format string, args ...any)
 	recorder        Recorder
 	policy          Policy
@@ -62,13 +61,10 @@ type Recorder interface {
 }
 
 // NewManager creates a new backend manager.
-// A bare address in defaultServers uses dialers.Default. An invalid address is an error.
+// A bare address dials through the tailnet dialer. An invalid address is an error.
 func NewManager(defaultServers []string, dialers Dialers, logf func(format string, args ...any)) (*Manager, error) {
 	if logf == nil {
 		logf = func(format string, args ...any) {}
-	}
-	if dialers.Default == "" {
-		dialers.Default = DialDirect
 	}
 	m := &Manager{
 		unhealthy:     make(map[string]*backendHealth),
@@ -76,7 +72,6 @@ func NewManager(defaultServers []string, dialers Dialers, logf func(format strin
 		direct:        dialers.Direct,
 		tailnet:       dialers.Tailnet,
 		tailnetRoutes: dialers.TailnetRoutes,
-		defaultMode:   dialers.Default,
 		logf:          logf,
 		policy:        Policy{Timeout: DefaultTimeout, Retries: DefaultRetries},
 	}
@@ -214,7 +209,7 @@ func (m *Manager) CreateBackends(servers []string) ([]Backend, error) {
 }
 
 func (m *Manager) newBackend(raw string) (Backend, error) {
-	ep, err := ParseEndpoint(raw, m.defaultMode)
+	ep, err := ParseEndpoint(raw, DialTailnet)
 	if err != nil {
 		return nil, err
 	}
@@ -280,9 +275,13 @@ func (m *Manager) Status() []BackendStatus {
 		if seen[name] || h == nil || !now.Before(h.unhealthyUntil) {
 			continue
 		}
+		mode := DialTailnet
+		if strings.HasPrefix(name, "direct://") {
+			mode = DialDirect
+		}
 		out = append(out, BackendStatus{
 			Address:  name,
-			Mode:     string(m.defaultMode),
+			Mode:     string(mode),
 			Healthy:  false,
 			Failures: h.failureCount,
 			RetryAt:  h.unhealthyUntil,

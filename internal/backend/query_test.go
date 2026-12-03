@@ -149,7 +149,7 @@ func TestDialContextHonorsCancel(t *testing.T) {
 }
 
 func TestMarkUnhealthyDoesNotPanic(t *testing.T) {
-	m, err := NewManager(nil, Dialers{Default: DialDirect}, nil)
+	m, err := NewManager(nil, Dialers{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

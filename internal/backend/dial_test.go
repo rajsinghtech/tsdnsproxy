@@ -9,24 +9,6 @@ import (
 	"testing"
 )
 
-func TestParseDialMode(t *testing.T) {
-	direct, err := ParseDialMode("")
-	if err != nil || direct != DialDirect {
-		t.Fatalf("empty = %q %v", direct, err)
-	}
-	direct, err = ParseDialMode(" DIRECT ")
-	if err != nil || direct != DialDirect {
-		t.Fatalf("direct = %q %v", direct, err)
-	}
-	tailnet, err := ParseDialMode("tailnet")
-	if err != nil || tailnet != DialTailnet {
-		t.Fatalf("tailnet = %q %v", tailnet, err)
-	}
-	if _, err := ParseDialMode("udp"); err == nil {
-		t.Fatal("expected error for udp")
-	}
-}
-
 func TestParseEndpoint(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -122,7 +104,7 @@ func TestExplicitTailnet(t *testing.T) {
 func TestDialSelectionUsesTCPAndUDP(t *testing.T) {
 	direct := &recordDialer{}
 	tailnet := &recordDialer{}
-	m, err := NewManager(nil, Dialers{Direct: direct, Tailnet: tailnet, Default: DialDirect}, nil)
+	m, err := NewManager(nil, Dialers{Direct: direct, Tailnet: tailnet}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,18 +136,18 @@ func TestDialSelectionUsesTCPAndUDP(t *testing.T) {
 		t.Fatal("expected dial error")
 	}
 
-	if got := direct.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53", "udp 10.0.0.54:53", "tcp 10.0.0.54:53"}) {
+	if got := direct.calls(); !sameCalls(got, []string{"udp 10.0.0.54:53", "tcp 10.0.0.54:53"}) {
 		t.Fatalf("direct calls = %v", got)
 	}
-	if got := tailnet.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
+	if got := tailnet.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53", "udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
 		t.Fatalf("tailnet calls = %v", got)
 	}
 }
 
-func TestDefaultTailnetDialSelection(t *testing.T) {
+func TestBareDefaultUsesTailnetDialer(t *testing.T) {
 	direct := &recordDialer{}
 	tailnet := &recordDialer{}
-	m, err := NewManager([]string{"10.0.0.53"}, Dialers{Direct: direct, Tailnet: tailnet, Default: DialTailnet}, nil)
+	m, err := NewManager([]string{"10.0.0.53"}, Dialers{Direct: direct, Tailnet: tailnet}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +208,6 @@ func TestExplicitTailnetUsesRouteDialer(t *testing.T) {
 		Direct:        &recordDialer{},
 		Tailnet:       plain,
 		TailnetRoutes: routes,
-		Default:       DialTailnet,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
