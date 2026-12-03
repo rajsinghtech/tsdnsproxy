@@ -6,29 +6,35 @@ import (
 	"testing"
 )
 
-// The browser behavior behind these strings was checked by hand at 1440px.
-// The test keeps the fixes from being undone.
-func TestWebAssetsPeerAndQueryFixes(t *testing.T) {
-	js, err := fs.ReadFile(web, "web/app.js")
-	if err != nil {
-		t.Fatal(err)
+// The status site is one page: status, Lookup, rules, and recent queries.
+func TestWebAssetsAreOnePage(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := fs.ReadFile(web, "web/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	css, err := fs.ReadFile(web, "web/app.css")
-	if err != nil {
-		t.Fatal(err)
+	html, js := read("index.html"), read("app.js")
+	for _, want := range []string{`id="status"`, `id="lookup"`, `id="rules"`, `id="peers"`, `id="queries"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html is missing %s", want)
+		}
 	}
-	for _, tc := range []struct {
-		what, file, text string
-		want             bool
-	}{
-		{"Rules subtitle names grants", string(js), `"Effective rules from ACL grants and the rules file`, true},
-		{"peer detail box is created on the first click", string(js), "const box = peerDetailBox();", true},
-		{"Queries filter has its own state", string(js), `labeled("Peer", "q-peer", state.queryPeer)`, true},
-		{"Queries filter never takes the internal peer id", string(js), `labeled("Peer", "q-peer", state.peer`, false},
-		{"long query cells wrap", string(css), ".query-table td { overflow-wrap: anywhere; }", true},
-	} {
-		if got := strings.Contains(tc.file, tc.text); got != tc.want {
-			t.Errorf("%s: contains %q = %v", tc.what, tc.text, got)
+	for _, gone := range []string{"data-tab", "Overview", "Backends", "Access"} {
+		if strings.Contains(html, gone) {
+			t.Errorf("index.html still has %q", gone)
+		}
+	}
+	for _, gone := range []string{"/api/access", "location.hash"} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still uses %q", gone)
+		}
+	}
+	for _, want := range []string{"/api/config", "/api/queries", "/api/lookup", "/api/peers", "identity(q.node, q.peer_ip, q.user, q.tags)", "identity(d.node, d.peer, d.user, d.tags)", "r.from", "p.summary"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js does not call %s", want)
 		}
 	}
 }

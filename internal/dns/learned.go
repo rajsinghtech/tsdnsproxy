@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
@@ -25,9 +26,8 @@ type seenPeer struct {
 	tags      []string
 	addrs     []string
 	seen      time.Time
-	expire    time.Time
-	caps      []string
 	acl       []grants.GrantConfig
+	caps      []string
 	origin    string
 	rulesOnly bool
 }
@@ -55,9 +55,6 @@ func (b *peerBook) put(p *seenPeer) {
 			}
 		}
 		prev.seen = p.seen
-		if !p.expire.IsZero() {
-			prev.expire = p.expire
-		}
 		if p.node != "" {
 			prev.node = p.node
 		}
@@ -67,11 +64,11 @@ func (b *peerBook) put(p *seenPeer) {
 		if len(p.tags) > 0 {
 			prev.tags = p.tags
 		}
-		if len(p.caps) > 0 {
-			prev.caps = p.caps
-		}
 		if p.acl != nil {
 			prev.acl = p.acl
+		}
+		if p.caps != nil {
+			prev.caps = p.caps
 		}
 		prev.origin = p.origin
 		prev.rulesOnly = p.rulesOnly
@@ -119,6 +116,8 @@ func (s *Server) peers() *peerBook {
 	return s.learn
 }
 
+// notePeer records who asked from host, for the query log and Lookup.
+// origin is where its rules came from: grant, rules, or default.
 func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grants.GrantConfig, origin string, rulesOnly bool) {
 	if s == nil {
 		return
@@ -127,11 +126,10 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 		id:        host,
 		ip:        host,
 		seen:      time.Now(),
+		acl:       acl,
 		origin:    origin,
 		rulesOnly: rulesOnly,
-		acl:       acl,
 	}
-	identity := host
 	if whois != nil {
 		if whois.Node != nil {
 			p.node = logging.Redact(strings.TrimSuffix(whois.Node.Name, "."))
@@ -144,7 +142,6 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 			p.user = logging.Redact(whois.UserProfile.LoginName)
 		}
 		if id := s.getIdentity(whois); id != "" && id != "unknown" {
-			identity = id
 			p.id = logging.Redact(id)
 		}
 		p.caps = rawCaps(whois, s.capName())
@@ -155,23 +152,13 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 	if p.node == "" {
 		p.node = p.id
 	}
-	if exp, ok := s.grantExpiry(identity); ok {
-		p.expire = exp
-	} else if s.GrantCache != nil && s.GrantCache.TTL() > 0 {
-		p.expire = time.Now().Add(s.GrantCache.TTL())
-	}
 	s.peers().put(p)
 }
 
-func (s *Server) capName() string {
-	if s != nil && s.GrantParser != nil {
-		return s.GrantParser.CapName()
-	}
-	return grants.DefaultCapName
-}
-
+// rawCaps returns the peer's capability values under capName, redacted.
+// Values under other capability names are not kept.
 func rawCaps(whois *apitype.WhoIsResponse, capName string) []string {
-	if whois == nil || whois.CapMap == nil {
+	if whois == nil {
 		return nil
 	}
 	vals := whois.CapMap[peercap.Cap(capName)]
@@ -182,53 +169,58 @@ func rawCaps(whois *apitype.WhoIsResponse, capName string) []string {
 	return out
 }
 
-func (s *Server) grantExpiry(identity string) (time.Time, bool) {
-	if s == nil || s.GrantCache == nil {
-		return time.Time{}, false
-	}
-	_, exp, ok := s.GrantCache.Timing(s.grantCacheKey(identity))
-	return exp, ok
-}
-
-func (s *Server) learnedPeers() []ui.Peer {
+// UIPeers is each recently seen peer with the rules it gets and its raw
+// capability values, newest first.
+func (s *Server) UIPeers() []ui.Peer {
 	if s == nil {
-		return nil
+		return []ui.Peer{}
 	}
 	file, _ := s.fileRules()
-	now := time.Now()
-	var out []ui.Peer
+	out := []ui.Peer{}
 	for _, p := range s.peers().list() {
-		age := now.Sub(p.seen)
-		if !p.expire.IsZero() {
-			if remain := time.Until(p.expire); remain > 0 && s.GrantCache != nil {
-				age = s.GrantCache.TTL() - remain
-				if age < 0 {
-					age = 0
-				}
-			}
-		}
 		out = append(out, ui.Peer{
-			ID:          p.id,
-			Node:        p.node,
-			User:        p.user,
-			Tags:        p.tags,
-			IPs:         p.addrs,
-			Seen:        p.seen,
-			CacheAgeSec: int64(age / time.Second),
-			CacheExpire: p.expire,
-			Caps:        p.caps,
-			Rules:       displayRules(file, p.acl, p.origin, p.rulesOnly),
+			Node:   p.node,
+			User:   p.user,
+			Tags:   p.tags,
+			IPs:    p.addrs,
+			Seen:   p.seen,
+			Origin: p.origin,
+			Rules:  displayRules(file, p.acl, p.origin, p.rulesOnly, ruleOrigin{file: s.Rules.Path(), grantee: p.node}),
+			Caps:   p.caps,
 		})
 	}
 	return out
 }
 
-func displayRules(file grants.GrantConfig, acl []grants.GrantConfig, origin string, rulesOnly bool) []ui.Rule {
+func (s *Server) capName() string {
+	if s != nil && s.GrantParser != nil {
+		return s.GrantParser.CapName()
+	}
+	return grants.DefaultCapName
+}
+
+// ruleOrigin names where displayed rules came from: the rules file path,
+// and who an ACL grant was granted to.
+type ruleOrigin struct {
+	file    string
+	grantee string
+}
+
+func (o ruleOrigin) fileLabel() string {
+	if o.file != "" {
+		return o.file
+	}
+	return "rules file"
+}
+
+// displayRules is the effective rule set for one caller. A grant rule
+// replaces the file rule with the same key.
+func displayRules(file grants.GrantConfig, acl []grants.GrantConfig, origin string, rulesOnly bool, from ruleOrigin) []ui.Rule {
 	if origin == "default" {
-		return rulesFromList(acl, "default")
+		return rulesFromGrants(acl, "default", "this node")
 	}
 	if rulesOnly || origin == "rules" {
-		return rulesFromMap(file, "rules")
+		return rulesFromMap(file, "rules", from.fileLabel())
 	}
 	over := map[string]struct{}{}
 	for _, cfg := range acl {
@@ -245,26 +237,35 @@ func displayRules(file grants.GrantConfig, acl []grants.GrantConfig, origin stri
 		if _, skip := over[key]; skip {
 			continue
 		}
-		out = append(out, ruleFrom(key, grant, "rules"))
+		r := ruleFrom(key, grant, "rules")
+		r.From = from.fileLabel()
+		out = append(out, r)
 	}
-	out = append(out, rulesFromList(acl, "grant")...)
+	out = append(out, rulesFromGrants(acl, "grant", from.grantee)...)
 	sortRules(out)
 	return out
 }
 
-func rulesFromMap(cfg grants.GrantConfig, source string) []ui.Rule {
+func rulesFromMap(cfg grants.GrantConfig, source, from string) []ui.Rule {
 	var out []ui.Rule
 	for domain, grant := range cfg {
-		out = append(out, ruleFrom(grants.NormalizeDomain(domain), grant, source))
+		r := ruleFrom(grants.NormalizeDomain(domain), grant, source)
+		r.From = from
+		out = append(out, r)
 	}
 	sortRules(out)
 	return out
 }
 
-func rulesFromList(cfgs []grants.GrantConfig, source string) []ui.Rule {
+// rulesFromGrants labels each rule with the grant value it came from, as
+// "grant 2 to alice.example.ts.net". Values are numbered from 1 in capmap order.
+func rulesFromGrants(cfgs []grants.GrantConfig, source, grantee string) []ui.Rule {
+	if grantee == "" {
+		grantee = "this node"
+	}
 	var out []ui.Rule
-	for _, cfg := range cfgs {
-		out = append(out, rulesFromMap(cfg, source)...)
+	for i, cfg := range cfgs {
+		out = append(out, rulesFromMap(cfg, source, fmt.Sprintf("grant %d to %s", i+1, grantee))...)
 	}
 	sortRules(out)
 	return out
@@ -274,6 +275,7 @@ func ruleFrom(domain string, grant grants.DNSGrant, source string) ui.Rule {
 	rule := ui.Rule{
 		Domain:   domain,
 		Source:   source,
+		Kind:     ruleKind(grant),
 		Rewrite:  grant.Rewrite,
 		Backends: append([]string(nil), grant.DNS...),
 		AllowIPs: append([]string(nil), grant.AllowIPs...),

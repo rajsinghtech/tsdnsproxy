@@ -84,17 +84,15 @@ func TestLearnedPeerRecordsGrantSource(t *testing.T) {
 		server.WhoisCache.Close()
 		server.GrantCache.Close()
 	})
-	if _, err := server.getGrantsForSource(context.Background(), "100.64.0.2:5353"); err != nil {
+	cfgs, err := server.getGrantsForSource(context.Background(), "100.64.0.2:5353")
+	if err != nil {
 		t.Fatal(err)
 	}
-	peers := server.UIPeers()
-	if len(peers) != 1 || peers[0].Node != "a.example.ts.net" || peers[0].User != "alice@example.com" {
-		t.Fatalf("%+v", peers)
+	facts := server.describeQuery("100.64.0.2", "app.example.internal.", cfgs)
+	if facts.node != "a.example.ts.net" || facts.user != "alice@example.com" || facts.origin != "grant" {
+		t.Fatalf("%+v", facts)
 	}
-	if len(peers[0].Rules) != 1 || peers[0].Rules[0].Source != "grant" || peers[0].Rules[0].Rewrite != "svc.example" {
-		t.Fatalf("rules %+v", peers[0].Rules)
-	}
-	if peers[0].CacheExpire.IsZero() {
-		t.Fatal("missing cache expiry")
+	if facts.source != "grant" || facts.action != "rewrite" || facts.rewrite != "svc.example" {
+		t.Fatalf("rule facts %+v", facts)
 	}
 }

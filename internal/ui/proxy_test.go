@@ -93,7 +93,7 @@ func TestProxyIdentity(t *testing.T) {
 	if auditMiss.Code != http.StatusForbidden {
 		t.Fatalf("audit group miss %d", auditMiss.Code)
 	}
-	auditHit := callHeaders(h, proxyIP+":9", "/api/access", map[string]string{
+	auditHit := callHeaders(h, proxyIP+":9", "/api/queries", map[string]string{
 		"Tailscale-User-Login": "auditor@example.com",
 		"Tailscale-User-Name":  "Auditor",
 		"X-Tailscale-Groups":   "dns-auditors",
@@ -217,7 +217,7 @@ func TestUnsetProxyFlagsKeepCapChecks(t *testing.T) {
 	if cfg.Code != 200 || strings.Contains(cfg.Body.String(), "mallory") {
 		t.Fatalf("view cap %d %s", cfg.Code, cfg.Body.String())
 	}
-	peers := callHeaders(h, "192.0.2.1:9", "/api/peers", headers)
+	peers := callHeaders(h, "192.0.2.1:9", "/api/queries", headers)
 	if peers.Code != 200 || strings.Contains(peers.Body.String(), `"via_proxy":true`) || strings.Contains(peers.Body.String(), "mallory") {
 		t.Fatalf("tags ignored until configured: %d %s", peers.Code, peers.Body.String())
 	}

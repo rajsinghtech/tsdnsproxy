@@ -89,7 +89,7 @@ func TestOverviewCapabilityLineUsesGrantedCap(t *testing.T) {
 	if strings.Contains(src, `["Capability", c.cap_name`) {
 		t.Fatal("overview still always shows the configured capability")
 	}
-	if !strings.Contains(src, "c.viewer && c.viewer.granted_cap") || !strings.Contains(src, `["Capability", c.viewer.granted_cap]`) {
-		t.Fatal("overview does not gate the Capability line on granted_cap")
+	if !strings.Contains(src, `if (v.granted_cap) text += " with " + v.granted_cap`) {
+		t.Fatal("the viewer line does not gate the capability on granted_cap")
 	}
 }

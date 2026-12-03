@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/ui"
 	"golang.org/x/net/dns/dnsmessage"
@@ -24,17 +23,24 @@ func (s *Server) UISnapshot() ui.Snapshot {
 		RefuseUnmatched: s.RefuseUnmatched,
 		HistoryLimit:    s.HistoryLimit,
 		Listeners:       s.listenerViews(),
-		Rules:           rulesFromMap(nil, "rules"),
-		Backends:        backendViews(s.BackendMgr),
 	}
 	if !s.Started.IsZero() {
 		snap.Started = s.Started
 		snap.UptimeSec = int64(time.Since(s.Started) / time.Second)
 	}
+	file, _ := s.fileRules()
+	s.grantsMu.RLock()
+	own := s.serverGrants
+	s.grantsMu.RUnlock()
+	origin := "grant"
+	if s.RulesOnly {
+		origin = "rules"
+	}
+	snap.Rules = displayRules(file, own, origin, s.RulesOnly, ruleOrigin{file: s.Rules.Path(), grantee: "this node"})
+	if snap.Rules == nil {
+		snap.Rules = []ui.Rule{}
+	}
 	if s.Rules != nil {
-		if cfg, ok := s.fileRules(); ok {
-			snap.Rules = rulesFromMap(cfg, "rules")
-		}
 		snap.RulesUpdated = s.Rules.Updated()
 	}
 	s.boundMu.Lock()
@@ -70,37 +76,6 @@ func (s *Server) UISnapshot() ui.Snapshot {
 		snap.Caches.Grants = ui.CacheStat{Enabled: true, Entries: s.GrantCache.Len(), TTLSec: int64(s.GrantCache.TTL() / time.Second)}
 	}
 	return snap
-}
-
-// UIPeers is the learned per-identity view.
-func (s *Server) UIPeers() []ui.Peer {
-	peers := s.learnedPeers()
-	if peers == nil {
-		return []ui.Peer{}
-	}
-	return peers
-}
-
-func backendViews(mgr BackendManager) []ui.Backend {
-	type backendStatus interface {
-		Status() []backend.BackendStatus
-	}
-	st, ok := mgr.(backendStatus)
-	if !ok || st == nil {
-		return nil
-	}
-	raw := st.Status()
-	out := make([]ui.Backend, 0, len(raw))
-	for _, b := range raw {
-		out = append(out, ui.Backend{
-			Address:  b.Address,
-			Mode:     b.Mode,
-			Healthy:  b.Healthy,
-			Failures: b.Failures,
-			RetryAt:  b.RetryAt,
-		})
-	}
-	return out
 }
 
 func (s *Server) listenerViews() []ui.Listener {
@@ -177,7 +152,7 @@ func (s *Server) describeQuery(host, qname string, cfgs []grants.GrantConfig) qu
 	}
 	peer := s.peerBrief(host)
 	if file, _ := s.fileRules(); zone != "" {
-		for _, rule := range displayRules(file, peer.acl, peer.origin, peer.rulesOnly) {
+		for _, rule := range displayRules(file, peer.acl, peer.origin, peer.rulesOnly, ruleOrigin{}) {
 			if rule.Domain == zone {
 				source = rule.Source
 				break

@@ -7,43 +7,28 @@
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
-  <div class="app">
-    <aside class="nav">
-      <div class="brand">
-        <span class="mark" aria-hidden="true"></span>
-        <div>
-          <strong>tsdnsproxy</strong>
-          <small id="brand-meta">status</small>
-        </div>
-      </div>
-      <nav>
-        <button type="button" data-tab="overview" class="active">Overview</button>
-        <button type="button" data-tab="rules">Rules</button>
-        <button type="button" data-tab="peers">Peers</button>
-        <button type="button" data-tab="queries">Queries</button>
-        <button type="button" data-tab="access">Access</button>
-        <button type="button" data-tab="backends">Backends</button>
-        <button type="button" data-tab="lookup">Lookup</button>
-      </nav>
-      <button type="button" id="theme" class="theme">Theme</button>
-    </aside>
-    <main>
-      <header class="top">
-        <div>
-          <h1 id="title">Overview</h1>
-          <p id="subtitle">Live configuration and recent questions.</p>
-        </div>
-        <div class="top-meta" id="top-meta"></div>
-      </header>
-      <section id="overview" class="panel active"></section>
-      <section id="rules" class="panel"></section>
-      <section id="peers" class="panel"></section>
-      <section id="queries" class="panel"></section>
-      <section id="access" class="panel"></section>
-      <section id="backends" class="panel"></section>
-      <section id="lookup" class="panel"></section>
-    </main>
-  </div>
+  <main>
+    <header>
+      <h1>tsdnsproxy</h1>
+      <p id="status" class="muted">Loading.</p>
+      <p id="viewer" class="muted"></p>
+    </header>
+    <section id="lookup">
+      <h2>Test a name</h2>
+    </section>
+    <section id="rules">
+      <h2>Rules</h2>
+      <div class="body"></div>
+    </section>
+    <section id="peers">
+      <h2>Peers</h2>
+      <div class="body"></div>
+    </section>
+    <section id="queries">
+      <h2>Recent queries</h2>
+      <div class="body"></div>
+    </section>
+  </main>
   <script src="/assets/app.js" defer></script>
 </body>
 </html>

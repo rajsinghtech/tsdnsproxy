@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"sync"
 	"time"
 )
@@ -53,60 +52,13 @@ func (r *Ring) Add(q Query) {
 	r.mu.Unlock()
 }
 
-// List returns newest matches first.
-func (r *Ring) List(peer, user, domain, rcode string) []Query {
+// Recent returns up to n queries, newest first.
+func (r *Ring) Recent(n int) []Query {
 	all := r.snapshot()
-	peer = strings.ToLower(strings.TrimSpace(peer))
-	user = strings.ToLower(strings.TrimSpace(user))
-	domain = strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
-	rcode = strings.ToUpper(strings.TrimSpace(rcode))
-	out := make([]Query, 0, len(all))
-	for _, q := range all {
-		if peer != "" && !peerMatch(q, peer) {
-			continue
-		}
-		if user != "" && !strings.Contains(strings.ToLower(q.User), user) {
-			continue
-		}
-		if domain != "" && !domainMatch(q.Name, domain) {
-			continue
-		}
-		if rcode != "" && !strings.EqualFold(q.RCode, rcode) {
-			continue
-		}
-		out = append(out, q)
+	if n >= 0 && len(all) > n {
+		all = all[:n]
 	}
-	return out
-}
-
-// Access aggregates the whole ring.
-func (r *Ring) Access() Access {
-	all := r.snapshot()
-	report := Access{History: r != nil && r.size > 0, Total: len(all)}
-	peers := map[string]*Tally{}
-	domains := map[string]*Tally{}
-	for _, q := range all {
-		refused := strings.EqualFold(q.RCode, "REFUSED")
-		if refused {
-			report.Refused++
-		}
-		pkey := q.Node
-		if pkey == "" {
-			pkey = q.PeerIP
-		}
-		if pkey == "" {
-			pkey = "unknown"
-		}
-		addTally(peers, pkey, refused)
-		name := strings.Trim(strings.ToLower(q.Name), ".")
-		if name == "" {
-			name = "unknown"
-		}
-		addTally(domains, name, refused)
-	}
-	report.Peers = topTallies(peers, 50)
-	report.Domains = topTallies(domains, 50)
-	return report
+	return all
 }
 
 func (r *Ring) snapshot() []Query {
@@ -132,51 +84,6 @@ func (r *Ring) snapshot() []Query {
 			idx += r.size
 		}
 		out = append(out, r.buf[idx])
-	}
-	return out
-}
-
-func peerMatch(q Query, peer string) bool {
-	return strings.Contains(strings.ToLower(q.PeerIP), peer) ||
-		strings.Contains(strings.ToLower(q.Node), peer) ||
-		strings.Contains(strings.ToLower(q.User), peer)
-}
-
-func domainMatch(name, domain string) bool {
-	name = strings.Trim(strings.ToLower(name), ".")
-	return name == domain || strings.HasSuffix(name, "."+domain)
-}
-
-func addTally(m map[string]*Tally, name string, refused bool) {
-	t := m[name]
-	if t == nil {
-		t = &Tally{Name: name}
-		m[name] = t
-	}
-	t.Queries++
-	if refused {
-		t.Refused++
-	}
-}
-
-func topTallies(m map[string]*Tally, limit int) []Tally {
-	out := make([]Tally, 0, len(m))
-	for _, t := range m {
-		out = append(out, *t)
-	}
-	for i := 1; i < len(out); i++ {
-		j := i
-		for j > 0 {
-			prev, cur := out[j-1], out[j]
-			if prev.Queries > cur.Queries || (prev.Queries == cur.Queries && prev.Name < cur.Name) {
-				break
-			}
-			out[j-1], out[j] = cur, prev
-			j--
-		}
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
 	}
 	return out
 }

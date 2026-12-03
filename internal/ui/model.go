@@ -20,7 +20,6 @@ type Snapshot struct {
 	Service         Service    `json:"service"`
 	Caches          Caches     `json:"caches"`
 	Rules           []Rule     `json:"rules"`
-	Backends        []Backend  `json:"backends"`
 }
 
 // Listener is one bound DNS socket.
@@ -59,8 +58,12 @@ type CacheStat struct {
 
 // Rule is one domain or zone and the policy that applies to it.
 type Rule struct {
-	Domain      string   `json:"domain"`
-	Source      string   `json:"source"`
+	Domain string `json:"domain"`
+	Source string `json:"source"`
+	Kind   string `json:"kind"`
+	// From is the rules file path, or the grant value and who it was
+	// granted to, such as "grant 1 to alice.example.ts.net".
+	From        string   `json:"from,omitempty"`
 	Rewrite     string   `json:"rewrite,omitempty"`
 	Backends    []string `json:"backends,omitempty"`
 	TranslateID *int     `json:"translate_id,omitempty"`
@@ -99,27 +102,20 @@ type IPNames struct {
 	SitePrefix string   `json:"site_prefix,omitempty"`
 }
 
-// Backend is one default upstream.
-type Backend struct {
-	Address  string    `json:"address"`
-	Mode     string    `json:"mode"`
-	Healthy  bool      `json:"healthy"`
-	Failures int       `json:"failures"`
-	RetryAt  time.Time `json:"retry_at,omitempty"`
-}
-
-// Peer is one identity the proxy has learned from whois and grants.
+// Peer is a recently seen caller, the rules it gets, and the raw
+// capability values under the grant capability. Caps is only sent to
+// auditors.
 type Peer struct {
-	ID          string    `json:"id"`
-	Node        string    `json:"node"`
-	User        string    `json:"user"`
-	Tags        []string  `json:"tags"`
-	IPs         []string  `json:"ips"`
-	Seen        time.Time `json:"seen"`
-	CacheAgeSec int64     `json:"cache_age_sec"`
-	CacheExpire time.Time `json:"cache_expire"`
-	Caps        []string  `json:"caps"`
-	Rules       []Rule    `json:"rules"`
+	Node   string    `json:"node"`
+	User   string    `json:"user,omitempty"`
+	Tags   []string  `json:"tags,omitempty"`
+	IPs    []string  `json:"ips"`
+	Seen   time.Time `json:"seen"`
+	Origin string    `json:"origin"`
+	Rules  []Rule    `json:"rules"`
+	Caps   []string  `json:"caps,omitempty"`
+	// Summary counts Rules by source, as "2 rules: 1 from grant, 1 from rules file".
+	Summary string `json:"summary"`
 }
 
 // Query is one recent DNS question.
@@ -144,16 +140,6 @@ type Query struct {
 	Path        string    `json:"path"`
 }
 
-// Access summarizes who is asking for which names.
-type Access struct {
-	Total   int     `json:"total"`
-	Refused int     `json:"refused"`
-	Peers   []Tally `json:"peers"`
-	Domains []Tally `json:"domains"`
-	History bool    `json:"history"`
-	Viewer  Viewer  `json:"viewer,omitempty"`
-}
-
 // Viewer is the person looking at the status site.
 // ViaProxy is set when the TCP peer is a trusted proxy and the identity
 // came from forwarded headers.
@@ -168,19 +154,13 @@ type Viewer struct {
 	GrantedCap string `json:"granted_cap,omitempty"`
 }
 
-// Tally is a count of queries, including how many were refused.
-type Tally struct {
-	Name    string `json:"name"`
-	Queries int    `json:"queries"`
-	Refused int    `json:"refused"`
-}
-
 // Lookup is the dry-run result for one name, type, and peer.
 //
 // Scope is "self" when the viewer may only ask about its own address and
 // "any" when it may name another peer.
 // Origin is where the peer's rules came from: grant, rules, or default.
-// Action is forward, rewrite, 4via6, static, ipnames, zone, or default.
+// Action is forward, rewrite, 4via6, authoritative, static, ipnames, zone,
+// or default.
 // Cache is hit, miss, or off for the answer cache entry this peer would use.
 // Upstreams lists the servers that answered when Forwarded is true.
 type Lookup struct {

@@ -25,6 +25,8 @@ const (
 	maxIdentityLen   = 256
 	maxGroupsHeader  = 2048
 	maxGroups        = 32
+	// recentQueries is how many queries the page shows.
+	recentQueries = 100
 )
 
 // Caller is the tailnet node at the TCP remote address.
@@ -47,10 +49,11 @@ type LookupFunc func(ctx context.Context, req LookupRequest) (Lookup, error)
 // Server is the tailnet status site.
 type Server struct {
 	Snapshot func() Snapshot
-	Peers    func() []Peer
-	Lookup   LookupFunc
-	History  *Ring
-	WhoIs    WhoIs
+	// Peers lists recently seen callers with their rules and raw caps.
+	Peers   func() []Peer
+	Lookup  LookupFunc
+	History *Ring
+	WhoIs   WhoIs
 	// Viewers may open the site, and Auditors may also see peers, queries,
 	// access, and Lookup for any peer. An entry containing "/" is a
 	// capability and anything else is a group. A direct viewer passes with a
@@ -75,9 +78,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/app.css", s.asset)
 	mux.HandleFunc("GET /assets/app.js", s.asset)
 	mux.HandleFunc("GET /api/config", s.config)
-	mux.HandleFunc("GET /api/peers", s.peers)
 	mux.HandleFunc("GET /api/queries", s.queries)
-	mux.HandleFunc("GET /api/access", s.access)
+	mux.HandleFunc("GET /api/peers", s.peers)
 	mux.HandleFunc("GET /api/lookup", s.lookup)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w)
@@ -167,48 +169,12 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, snap)
 }
 
-func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
-	viewer, ok := s.allow(w, r, true)
-	if !ok {
-		return
-	}
-	list := []Peer{}
-	if s.Peers != nil {
-		list = s.Peers()
-	}
-	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	if id == "" {
-		writeJSON(w, map[string]any{"peers": list, "viewer": viewer})
-		return
-	}
-	var found *Peer
-	for i := range list {
-		if list[i].ID == id || list[i].Node == id || list[i].User == id {
-			found = &list[i]
-			break
-		}
-	}
-	queries := []Query{}
-	if s.History != nil && found != nil {
-		key := found.Node
-		if key == "" && len(found.IPs) > 0 {
-			key = found.IPs[0]
-		}
-		queries = s.History.List(key, "", "", "")
-	}
-	writeJSON(w, map[string]any{"peer": found, "queries": queries, "viewer": viewer})
-}
-
 func (s *Server) queries(w http.ResponseWriter, r *http.Request) {
 	viewer, ok := s.allow(w, r, true)
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	var list []Query
-	if s.History != nil {
-		list = s.History.List(q.Get("peer"), q.Get("user"), q.Get("domain"), q.Get("rcode"))
-	}
+	list := s.History.Recent(recentQueries)
 	if list == nil {
 		list = []Query{}
 	}
@@ -219,26 +185,56 @@ func (s *Server) queries(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) access(w http.ResponseWriter, r *http.Request) {
-	viewer, ok := s.allow(w, r, true)
+// peers lists recently seen callers. An auditor gets every peer with its
+// full rules and raw capability values. Anyone else who may view gets only
+// the peer at their own address, with rule keys, kinds, and sources, and
+// no raw values. A proxied viewer has no address, so gets none.
+func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
+	viewer, ok := s.allow(w, r, false)
 	if !ok {
 		return
 	}
-	report := Access{}
-	if s.History != nil {
-		report = s.History.Access()
+	var all []Peer
+	if s.Peers != nil {
+		all = s.Peers()
 	}
-	report.Viewer = viewer
-	writeJSON(w, report)
+	list := []Peer{}
+	scope := "self"
+	if s.explainAny(r) {
+		scope = "any"
+		list = append(list, all...)
+	} else if self := viewerAddr(r, viewer); self != "" {
+		for _, p := range all {
+			if !peerHasAddr(p, self) {
+				continue
+			}
+			p.Caps = nil
+			rules := make([]Rule, 0, len(p.Rules))
+			for _, rule := range p.Rules {
+				rules = append(rules, Rule{Domain: rule.Domain, Kind: rule.Kind, Source: rule.Source, From: rule.From})
+			}
+			p.Rules = rules
+			list = append(list, p)
+		}
+	}
+	for i := range list {
+		list[i].Summary = ruleSummary(list[i].Rules)
+	}
+	writeJSON(w, map[string]any{"peers": list, "scope": scope, "viewer": viewer})
+}
+
+func peerHasAddr(p Peer, addr string) bool {
+	for _, ip := range p.IPs {
+		if sameAddr(ip, addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 	viewer, ok := s.allow(w, r, false)
 	if !ok {
-		return
-	}
-	if s.Lookup == nil {
-		http.Error(w, "lookup is not available", http.StatusNotImplemented)
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -271,6 +267,10 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "lookup for another peer requires the audit capability or group", http.StatusForbidden)
 			return
 		}
+	}
+	if s.Lookup == nil {
+		http.Error(w, "lookup is not available", http.StatusNotImplemented)
+		return
 	}
 	forward := r.URL.Query().Get("forward") == "1" || strings.EqualFold(r.URL.Query().Get("forward"), "true")
 	result, err := s.Lookup(r.Context(), LookupRequest{

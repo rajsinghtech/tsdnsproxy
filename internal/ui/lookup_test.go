@@ -94,7 +94,7 @@ func TestLookupViewCapFallbackIsNotAudit(t *testing.T) {
 		}),
 	})
 	h := srv.Handler()
-	if res := call(h, "100.64.0.2:9", "/api/peers"); res.Code != http.StatusForbidden {
+	if res := call(h, "100.64.0.2:9", "/api/queries"); res.Code != http.StatusForbidden {
 		t.Fatalf("peers %d", res.Code)
 	}
 	if res := call(h, "100.64.0.2:9", "/api/lookup?name=a.example.internal&peer=100.64.0.3"); res.Code != http.StatusForbidden {

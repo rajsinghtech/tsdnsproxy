@@ -23,7 +23,7 @@ func TestNotePeerConcurrent(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			_ = s.learnedPeers()
+			_ = s.UISnapshot()
 			_ = s.peerBrief("100.64.0.1")
 		}()
 	}
