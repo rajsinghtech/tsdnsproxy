@@ -232,7 +232,7 @@ func TestParseLogLevel(t *testing.T) {
 func TestParseWorkloadIdentity(t *testing.T) {
 	env := map[string]string{
 		"TS_CLIENT_ID":            "Tabc-kdef?preauthorized=true",
-		"TSDNSPROXY_SPIFFE_AGENT": "identity-server-agent.kube-identity.svc:8443",
+		"TSDNSPROXY_SPIFFE_AGENT": "spiffe-agent.example.svc:8443",
 	}
 	cfg, err := Parse(nil, func(k string) string { return env[k] })
 	if err != nil {
