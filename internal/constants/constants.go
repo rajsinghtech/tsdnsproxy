@@ -40,3 +40,13 @@ const (
 	BackendMaxBackoffSeconds = 300
 	BackendCleanupInterval   = 10 * time.Second
 )
+
+// Metrics configuration
+const (
+	// DefaultMetricsRuleLimit is the number of rule keys given their own label value.
+	DefaultMetricsRuleLimit = 100
+	// DefaultMetricsCallerWindow is how long a client address counts as a caller.
+	DefaultMetricsCallerWindow = 5 * time.Minute
+	// MetricsCallerLimit caps the addresses held for the caller gauge.
+	MetricsCallerLimit = 10000
+)

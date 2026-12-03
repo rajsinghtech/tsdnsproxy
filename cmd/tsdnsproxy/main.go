@@ -217,7 +217,7 @@ func main() {
 		st := grantCheck.Status()
 		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
 	}}
-	proxyMetrics := metrics.New()
+	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit, CallerWindow: cfg.MetricsCallerWindow})
 	proxyMetrics.WatchGrants(func() metrics.GrantView {
 		st := grantCheck.Status()
 		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}

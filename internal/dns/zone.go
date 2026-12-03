@@ -77,7 +77,7 @@ func (s *Server) zoneAsk(ctx context.Context, backends []backend.Backend, query 
 	if err != nil {
 		return nil, fmt.Errorf("pack query: %w", err)
 	}
-	respRaw, err := s.BackendMgr.Query(ctx, backends, raw)
+	respRaw, err := s.askUpstream(ctx, backends, raw)
 	if err != nil {
 		return nil, err
 	}
