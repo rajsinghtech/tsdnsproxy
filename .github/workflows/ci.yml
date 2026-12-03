@@ -12,6 +12,18 @@ env:
   IMAGE_NAME: rajsinghtech/tsdnsproxy
 
 jobs:
+  commit-emails:
+    name: Commit Emails
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Check commit emails
+        run: .github/scripts/check-commit-emails.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+
   test-and-lint:
     name: Test and Lint
     runs-on: ubuntu-latest
