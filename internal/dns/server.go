@@ -1131,7 +1131,7 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 			s.Logf("[v] refusing %s: no rule matches", queryName)
 			return refusedResponse(query)
 		}
-		return s.forwardQuery(ctx, query, nil, nil, dnsmessage.Name{}, nil)
+		return s.forwardQuery(ctx, query, nil, nil, dnsmessage.Name{})
 	}
 	if grant.Static != nil {
 		return s.handleStatic(query, domain, &grant, src)
@@ -1181,7 +1181,7 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 		return nil, err
 	}
 	s.Logf("[v] forwarding %s to backends: %v (rewrite=%q)", queryName, grant.DNS, grant.Rewrite)
-	response, err := s.forwardQuery(ctx, rewrittenQuery, backends, &grant, originalName, grantConfigs)
+	response, err := s.forwardQuery(ctx, rewrittenQuery, backends, &grant, originalName)
 	if err != nil {
 		return nil, err
 	}
@@ -1419,7 +1419,9 @@ func (s *Server) rewriteQuery(query *dnsmessage.Message, targetDomain, rewriteDo
 	return &rewritten, nil
 }
 
-func (s *Server) forwardQuery(ctx context.Context, query *dnsmessage.Message, backends []backend.Backend, grant *grants.DNSGrant, originalName dnsmessage.Name, configs []grants.GrantConfig) ([]byte, error) {
+// forwardQuery sends query upstream and restores the original name after a rewrite.
+// Translating rules never reach it: processQuery answers them authoritatively.
+func (s *Server) forwardQuery(ctx context.Context, query *dnsmessage.Message, backends []backend.Backend, grant *grants.DNSGrant, originalName dnsmessage.Name) ([]byte, error) {
 	// Pack query for forwarding
 	queryBytes, err := query.Pack()
 	if err != nil {
@@ -1437,63 +1439,12 @@ func (s *Server) forwardQuery(ctx context.Context, query *dnsmessage.Message, ba
 		return nil, fmt.Errorf("unpack response: %w", err)
 	}
 
-	if grant != nil {
-		if id, ok := grant.ExplicitTranslateID(); ok && id > 0 && id <= grants.MaxTranslateID {
-			s.translate4via6(&response, query, grant, configs)
-		}
-	}
-
 	if grant != nil && grant.Rewrite != "" && originalName.String() != "" {
 		s.unrewriteResponse(&response, originalName)
 	}
 
 	// Pack final response
 	return response.Pack()
-}
-
-func (s *Server) translate4via6(response *dnsmessage.Message, originalQuery *dnsmessage.Message, grant *grants.DNSGrant, configs []grants.GrantConfig) {
-	var queryTypes = make(map[dnsmessage.Type]bool)
-	for _, q := range originalQuery.Questions {
-		queryTypes[q.Type] = true
-	}
-
-	var translatedAnswers []dnsmessage.Resource
-
-	for _, ans := range response.Answers {
-		a, isA := ans.Body.(*dnsmessage.AResource)
-		if !isA || ans.Header.Type != dnsmessage.TypeA {
-			translatedAnswers = append(translatedAnswers, ans)
-			continue
-		}
-		ip4 := netip.AddrFrom4(a.A)
-		siteID, ok := s.translationTarget(ip4, grant, configs)
-		if !ok {
-			translatedAnswers = append(translatedAnswers, ans)
-			continue
-		}
-		via, err := s.mapVia6(ip4, siteID)
-		if err != nil {
-			translatedAnswers = append(translatedAnswers, ans)
-			continue
-		}
-
-		if queryTypes[dnsmessage.TypeA] || (!queryTypes[dnsmessage.TypeA] && !queryTypes[dnsmessage.TypeAAAA]) {
-			translatedAnswers = append(translatedAnswers, ans)
-		}
-		if queryTypes[dnsmessage.TypeAAAA] {
-			translatedAnswers = append(translatedAnswers, dnsmessage.Resource{
-				Header: dnsmessage.ResourceHeader{
-					Name:  ans.Header.Name,
-					Type:  dnsmessage.TypeAAAA,
-					Class: ans.Header.Class,
-					TTL:   ans.Header.TTL,
-				},
-				Body: &dnsmessage.AAAAResource{AAAA: via.As16()},
-			})
-		}
-	}
-
-	response.Answers = translatedAnswers
 }
 
 func (s *Server) unrewriteResponse(response *dnsmessage.Message, originalName dnsmessage.Name) {
