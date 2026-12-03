@@ -270,6 +270,11 @@ func ruleFrom(domain string, grant grants.DNSGrant, source string) ui.Rule {
 		Backends: append([]string(nil), grant.DNS...),
 		AllowIPs: append([]string(nil), grant.AllowIPs...),
 		DenyIPs:  append([]string(nil), grant.DenyIPs...),
+		Timeout:  grant.Timeout,
+	}
+	if grant.Retries != nil {
+		n := *grant.Retries
+		rule.Retries = &n
 	}
 	if id, ok := grant.ExplicitTranslateID(); ok {
 		idCopy := id

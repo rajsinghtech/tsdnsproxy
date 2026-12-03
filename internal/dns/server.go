@@ -92,6 +92,15 @@ type Server struct {
 	AnswerCacheSize int
 	AnswerMinTTL    time.Duration
 	AnswerMaxTTL    time.Duration
+	// ServeStale keeps an expired answer this long to return when upstream
+	// fails or is slow (RFC 8767). Zero turns it off.
+	ServeStale time.Duration
+	// ServeStaleClientTimeout is how long a query for an expired answer waits
+	// on the refresh before the stale answer is returned. Zero waits for the
+	// refresh to finish or fail.
+	ServeStaleClientTimeout time.Duration
+	// CachePrefetch refreshes a popular answer before it expires.
+	CachePrefetch bool
 
 	// OnQuery receives a redacted record of each answered question. It may be nil.
 	OnQuery func(ui.Query)
@@ -593,6 +602,9 @@ func (s *Server) ensureRuntime() {
 		s.limiter = newSourceLimiter(s.RatePerSec, s.RateBurst)
 		if s.answers == nil && s.DNSCache && s.AnswerCacheSize > 0 {
 			s.answers = newAnswerCache(s.AnswerCacheSize, s.AnswerMinTTL, s.AnswerMaxTTL, s.Metrics)
+			s.answers.staleFor = s.ServeStale
+			s.answers.staleWait = s.ServeStaleClientTimeout
+			s.answers.prefetch = s.CachePrefetch
 		}
 	})
 }
@@ -757,15 +769,8 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	m := s.matchRule(qname, grantCfgs)
 	match = &m
 	queryCtx = withRuleMatch(queryCtx, m)
-	var hit bool
-	response, hit, err := s.resolveCached(queryCtx, &msg, grantCfgs, sourceAddr(addr))
-	if s.answers == nil {
-		cacheState = "off"
-	} else if hit {
-		cacheState = "hit"
-	} else {
-		cacheState = "miss"
-	}
+	response, res, err := s.resolveCached(queryCtx, &msg, grantCfgs, sourceAddr(addr))
+	cacheState = cacheLabel(s.answers != nil, res)
 	if err != nil {
 		rcode = "SERVFAIL"
 		qerr = err
@@ -1069,19 +1074,46 @@ func sourceAddr(addr net.Addr) netip.Addr {
 
 // resolveCached returns a final answer, using the response cache when it is enabled.
 // The cached bytes are the message after rewrite and 4via6 synthesis, before UDP truncation.
-func (s *Server) resolveCached(ctx context.Context, query *dnsmessage.Message, grantConfigs []grants.GrantConfig, src netip.Addr) ([]byte, bool, error) {
+// A refresh may run after the query returns, so the load uses its own copy of the query.
+func (s *Server) resolveCached(ctx context.Context, query *dnsmessage.Message, grantConfigs []grants.GrantConfig, src netip.Addr) ([]byte, cacheResult, error) {
 	if s == nil || s.answers == nil {
 		raw, err := s.processQuery(ctx, query, grantConfigs, src)
-		return raw, false, err
+		return raw, cacheMiss, err
 	}
 	key := newAnswerKey(query, grantConfigs, src)
-	raw, hit, err := s.answers.lookup(query, key, func() ([]byte, error) {
-		return s.processQuery(ctx, query, grantConfigs, src)
+	own := cloneQuery(query)
+	raw, res, err := s.answers.resolve(ctx, query, key, func(ctx context.Context) ([]byte, error) {
+		return s.processQuery(ctx, own, grantConfigs, src)
 	})
-	if hit && s.Logf != nil && len(query.Questions) > 0 {
-		s.Logf("[v] answer cache hit %s %s", query.Questions[0].Name, query.Questions[0].Type)
+	if res != cacheMiss && s.Logf != nil && len(query.Questions) > 0 {
+		s.Logf("[v] answer cache %s %s %s", cacheLabel(true, res), query.Questions[0].Name, query.Questions[0].Type)
 	}
-	return raw, hit, err
+	return raw, res, err
+}
+
+func cacheLabel(enabled bool, res cacheResult) string {
+	if !enabled {
+		return "off"
+	}
+	switch res {
+	case cacheHit:
+		return "hit"
+	case cacheStale:
+		return "stale"
+	case cacheMiss:
+		return "miss"
+	default:
+		panic(fmt.Sprintf("unknown cache result %d", res))
+	}
+}
+
+func cloneQuery(q *dnsmessage.Message) *dnsmessage.Message {
+	cp := *q
+	cp.Questions = append([]dnsmessage.Question(nil), q.Questions...)
+	cp.Answers = append([]dnsmessage.Resource(nil), q.Answers...)
+	cp.Authorities = append([]dnsmessage.Resource(nil), q.Authorities...)
+	cp.Additionals = append([]dnsmessage.Resource(nil), q.Additionals...)
+	return &cp
 }
 
 func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, grantConfigs []grants.GrantConfig, src netip.Addr) ([]byte, error) {
@@ -1106,6 +1138,9 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	}
 	if grant.IPNames != nil {
 		return s.handleIPNames(query, domain, &grant, src)
+	}
+	if grant.HasUpstreamPolicy() {
+		ctx = backend.WithPolicy(ctx, grant.UpstreamPolicy())
 	}
 	if grant.Zone != nil {
 		return s.handleZone(ctx, query, domain, &grant, grantConfigs)
@@ -1455,9 +1490,6 @@ func (s *Server) resolveToIPv4(ctx context.Context, domain string, dnsServers []
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
 	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
 	if err != nil {
 		s.Logf("backend query failed for %s: %v", domain, err)
@@ -1531,9 +1563,6 @@ func (s *Server) resolveToIPv6(ctx context.Context, domain string, dnsServers []
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
 	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
 	if err != nil {
 		s.Logf("backend query failed for %s: %v", domain, err)

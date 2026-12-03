@@ -99,6 +99,9 @@ Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
 | `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
 | `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
+| `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
+| `-serve-stale-client-timeout` | `TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT` | `1.8s` |
+| `-cache-prefetch` | `TSDNSPROXY_CACHE_PREFETCH` | `false` |
 | `-ui-addr` | `TSDNSPROXY_UI_ADDR` | `:80` |
 | `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
 | `-ui-cap` | `TSDNSPROXY_UI_CAP` | empty |
@@ -115,6 +118,8 @@ Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
 | `-log-level` | `TSDNSPROXY_LOG_LEVEL` | `info` |
 | `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
 | `-query-timeout` | `TSDNSPROXY_QUERY_TIMEOUT` | `10s` |
+| `-upstream-timeout` | `TSDNSPROXY_UPSTREAM_TIMEOUT` | `2s` |
+| `-upstream-retries` | `TSDNSPROXY_UPSTREAM_RETRIES` | `1` |
 | `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
 | `-max-message-bytes` | `TSDNSPROXY_MAX_MESSAGE_BYTES` | `65535` |
 | `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
@@ -154,6 +159,19 @@ DNS answers are cached by default, after rewrite and 4via6 translation. The life
 The cache key is the question name, type, class, the DO and CD bits, and a hash of the effective rules. Peers with the same rules share an entry. A rule that reads the client address, such as `allowsrc` or `a` set to `direct`, also includes that address.
 
 `-cache-size` is the number of stored responses. `0` turns the cache off. `-dns-cache=false` or `TSDNSPROXY_DNS_CACHE=false` also turns it off. Identical questions that miss together share one upstream lookup.
+
+### Serve stale
+
+An expired answer is kept for `-serve-stale` (default `1h`, at most `168h`, `0` turns it off), following RFC 8767. A query for it starts a refresh:
+
+- When the refresh answers within `-serve-stale-client-timeout` (default `1.8s`), the new answer is returned and cached.
+- When the refresh fails, returns SERVFAIL, or is still running at that point, the old answer is returned with every TTL set to 30 seconds. A slow refresh keeps running until `-query-timeout` and replaces the entry when it lands.
+- After a failed refresh, the stale answer is returned for 30 seconds without asking upstream again.
+- `-serve-stale-client-timeout=0` waits for the refresh to finish or fail.
+
+This covers every cached answer: forwarded, rewritten, translated, and zone answers. A stored SERVFAIL is never served stale. A failed refresh never replaces a good answer. The key still includes the rules hash, so a changed grant does not see another rule's stale answer. `tsdnsproxy_cache_stale_total` counts stale answers. The query log shows `stale` in the cache column.
+
+`-cache-prefetch` refreshes an answer in the background when a hit finds less than a tenth of its lifetime left, so names that are asked often do not expire. It is off by default.
 
 ## Status UI
 
@@ -252,6 +270,10 @@ REFUSED is used rather than NXDOMAIN because the name may exist. A client resolv
 - `ipnames`: synthesize dashed IPv4 names. It cannot be combined with `rewrite` or `translateid`.
 - `static`: answer the name from configured A and AAAA records. See below.
 - `zone`: forward a whole zone and handle each answer. See below.
+- `timeout`: bounds one attempt against one upstream for this rule, for example `"500ms"`. From `50ms` through `10s`. Empty uses `-upstream-timeout`.
+- `retries`: extra passes over `dns` after every upstream failed, from 0 through 5. Omitted uses `-upstream-retries`.
+
+`timeout` and `retries` work on forwarded, rewritten, `translateid`, and `zone` rules. They are rejected on `static`, `ipnames`, and CIDR keys.
 
 Domain rules match themselves and any name under them. The longest match wins. A `static` key matches only the name it writes, or one label under a wildcard. An exact static name beats a wildcard, and a longer name beats a shorter one. A key that is a CIDR matches the resolved address. The longest matching prefix overrides the domain rule for that address. A prefix rule with `translateid` omitted or `0` leaves the address unchanged. CIDR keys are only checked when the domain rule translates (`translateid` 1 through 65535, or `zone`). See [docs/4via6.md](docs/4via6.md#cidr-keys).
 
@@ -316,7 +338,7 @@ A `zone` rule owns a zone whose parent is public, without listing each private n
 - `translateid` is required, from 1 through 65535.
 - `allowips` lists the private prefixes. It defaults to `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`. `denyips` and CIDR rules apply as usual. An A answer outside these is public.
 - `fallback` uses the same address forms as `dns`. When empty, the default upstreams are used (`-override-dns`, or the host resolvers).
-- `timeout` bounds each upstream and fallback attempt. It defaults to `1s` and must be from `50ms` through `5s`. A query that misses upstream finishes in about twice this value.
+- `timeout` bounds the upstream asks, and separately the fallback asks. It defaults to `1s` and must be from `50ms` through `5s`. A query that misses upstream finishes in about twice this value. The rule's own `timeout` and `retries` (or the flags) apply to each attempt inside that budget.
 - `zone` cannot be combined with `rewrite`, `static`, or `ipnames`, and the key cannot be a CIDR.
 
 Put the rule in an ACL grant to limit who sees the private answers. A caller without that grant matches no rule and is forwarded to the default upstreams, so it gets the public answer and the private upstream is never asked. A rules file applies to every client.
@@ -348,6 +370,25 @@ A one-label zone such as `ip` is valid. Do not put `translateid` on the same obj
 Publish one split-DNS suffix per zone, aimed at this proxy. Do not add these zones as search domains. `a` set to `always` can stall address selection, which is why `direct` exists. A shared resolver caches one client's answer for others, so keep `ttl` low when using `direct`.
 
 Synthesized answers are not cached.
+
+## Upstream timeouts and retries
+
+Each attempt against one upstream is bounded by `-upstream-timeout` (default `2s`). Within an attempt, UDP gets a third of the time, and at least 250ms, before TCP is tried. Upstreams are asked in order. When every upstream fails, the list is asked again up to `-upstream-retries` times (default `1`). The whole query is still bounded by `-query-timeout`.
+
+A failed upstream backs off for 1 second, doubling up to 5 minutes. An upstream in backoff is asked after the healthy ones instead of being skipped, so a lone upstream is still tried during an outage.
+
+A rule can set its own `timeout` and `retries`:
+
+```json
+{
+  "example.ts.net": {
+    "dns": ["tailnet://10.0.0.53", "tailnet://10.0.0.54"],
+    "rewrite": "example.internal",
+    "timeout": "500ms",
+    "retries": 2
+  }
+}
+```
 
 ## Dialing
 
@@ -383,7 +424,7 @@ Each client query that reaches rule matching is counted under the rule that answ
 | --- | --- | --- |
 | `tsdnsproxy_rule_hits_total` | counter | Queries answered under the rule, any rcode, including cache hits. |
 | `tsdnsproxy_rule_nxdomain_total` | counter | NXDOMAIN answers under the rule. |
-| `tsdnsproxy_rule_upstream_errors_total` | counter | Upstream asks where every upstream failed. |
+| `tsdnsproxy_rule_upstream_errors_total` | counter | Upstream asks where every upstream failed on every retry pass. |
 | `tsdnsproxy_rule_upstream_duration_seconds` | histogram | Time for one upstream ask, including failures. |
 | `tsdnsproxy_callers` | gauge | Distinct client addresses that sent a query within `-metrics-caller-window`. |
 
@@ -394,7 +435,7 @@ The per-rule metrics have two labels:
 
 Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
 
-One upstream ask is one call to the rule's upstream list, which tries each server in turn. A zone query can make up to three asks (A, then the original type, then the fallback). Cache hits and static answers make none. Status UI lookups are not counted.
+One upstream ask is one call to the rule's upstream list, which tries each server in turn and repeats the list for each retry pass, so the duration includes retries and an error is counted only when every pass failed. A zone query can make up to three asks (A, then the original type, then the fallback). Static answers make none. A cache hit makes none, except the background refresh started by serve-stale or `-cache-prefetch`, which is counted under the same rule. Status UI lookups are not counted.
 
 `tsdnsproxy_callers` holds at most 10000 addresses. When it is full and none have expired, new addresses are not counted, so the value is a lower bound. Use `tsdnsproxy_queries_total` for volume. Callers are client IPs, not identities.
 

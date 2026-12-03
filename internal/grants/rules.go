@@ -109,6 +109,10 @@ func cloneGrantConfig(in GrantConfig) GrantConfig {
 			grant.Static = grant.Static.clone()
 		}
 		grant.Zone = grant.Zone.clone()
+		if grant.Retries != nil {
+			n := *grant.Retries
+			grant.Retries = &n
+		}
 		out[key] = grant
 	}
 	return out

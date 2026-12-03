@@ -38,6 +38,35 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.MetricsRuleLimit != 100 || cfg.MetricsCallerWindow != 5*time.Minute {
 		t.Fatalf("metrics defaults %+v", cfg)
 	}
+	if cfg.UpstreamTimeout != 2*time.Second || cfg.UpstreamRetries != 1 {
+		t.Fatalf("upstream defaults %+v", cfg)
+	}
+	if cfg.ServeStale != time.Hour || cfg.ServeStaleClient != 1800*time.Millisecond || cfg.CachePrefetch {
+		t.Fatalf("stale defaults %+v", cfg)
+	}
+}
+
+func TestParseUpstreamAndStale(t *testing.T) {
+	env := map[string]string{
+		"TSDNSPROXY_UPSTREAM_TIMEOUT":           "500ms",
+		"TSDNSPROXY_UPSTREAM_RETRIES":           "3",
+		"TSDNSPROXY_SERVE_STALE":                "24h",
+		"TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT": "0",
+		"TSDNSPROXY_CACHE_PREFETCH":             "true",
+	}
+	cfg, err := Parse([]string{"-upstream-retries", "0"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.UpstreamTimeout != 500*time.Millisecond || cfg.UpstreamRetries != 0 {
+		t.Fatalf("upstream %+v", cfg)
+	}
+	if cfg.ServeStale != 24*time.Hour || cfg.ServeStaleClient != 0 || !cfg.CachePrefetch {
+		t.Fatalf("stale %+v", cfg)
+	}
+	if cfg, err := Parse([]string{"-serve-stale", "0"}, nil); err != nil || cfg.ServeStale != 0 {
+		t.Fatalf("serve-stale off: %v %v", cfg.ServeStale, err)
+	}
 }
 
 func TestParseEnvAndFlags(t *testing.T) {
@@ -96,6 +125,13 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-ui-trusted-proxy-cidrs", "10.0.0.0/99"},
 		{"-metrics-rule-limit", "0"},
 		{"-metrics-caller-window", "0"},
+		{"-upstream-timeout", "10ms"},
+		{"-upstream-timeout", "1m"},
+		{"-upstream-retries", "-1"},
+		{"-upstream-retries", "6"},
+		{"-serve-stale", "-1s"},
+		{"-serve-stale", "200h"},
+		{"-serve-stale-client-timeout", "-1s"},
 	}
 	for _, args := range cases {
 		if _, err := Parse(args, nil); err == nil {

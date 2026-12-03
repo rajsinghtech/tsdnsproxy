@@ -138,9 +138,9 @@ func TestStaticAnswerCache(t *testing.T) {
 	src := netip.MustParseAddr("192.0.2.10")
 	other := netip.MustParseAddr("198.51.100.10")
 
-	first, hit, err := server.resolveCached(context.Background(), staticQuery("app.example.internal.", dnsmessage.TypeA), cfgs, src)
-	if err != nil || hit {
-		t.Fatalf("first hit %v err %v", hit, err)
+	first, res, err := server.resolveCached(context.Background(), staticQuery("app.example.internal.", dnsmessage.TypeA), cfgs, src)
+	if err != nil || res != cacheMiss {
+		t.Fatalf("first result %v err %v", res, err)
 	}
 	if !sameAnswers(t, unpackStatic(t, first), []string{"192.0.2.10"}) {
 		t.Fatal(answerText(t, unpackStatic(t, first)))
@@ -153,9 +153,9 @@ func TestStaticAnswerCache(t *testing.T) {
 		t.Fatal("denied client reused the allowed answer")
 	}
 	clk.add(10 * time.Second)
-	again, hit, err := server.resolveCached(context.Background(), staticQuery("app.example.internal.", dnsmessage.TypeA), cfgs, src)
-	if err != nil || !hit {
-		t.Fatalf("second hit %v err %v", hit, err)
+	again, res, err := server.resolveCached(context.Background(), staticQuery("app.example.internal.", dnsmessage.TypeA), cfgs, src)
+	if err != nil || res != cacheHit {
+		t.Fatalf("second result %v err %v", res, err)
 	}
 	msg := unpackStatic(t, again)
 	if msg.Answers[0].Header.TTL != 50 || calls.Load() != 0 {
@@ -166,9 +166,9 @@ func TestStaticAnswerCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, hit, err = server.resolveCached(context.Background(), staticQuery("v6.example.internal.", dnsmessage.TypeA), cfgs, src)
-	if err != nil || !hit {
-		t.Fatalf("nodata hit %v err %v", hit, err)
+	_, res, err = server.resolveCached(context.Background(), staticQuery("v6.example.internal.", dnsmessage.TypeA), cfgs, src)
+	if err != nil || res != cacheHit {
+		t.Fatalf("nodata result %v err %v", res, err)
 	}
 	nodata := unpackStatic(t, mustRaw(t, server, cfgs, "v6.example.internal.", dnsmessage.TypeA, src))
 	if len(nodata.Answers) != 0 || len(nodata.Authorities) != 1 {

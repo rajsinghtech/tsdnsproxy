@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 )
@@ -50,6 +51,11 @@ type Config struct {
 	RateLimit           float64
 	RateBurst           int
 	QueryTimeout        time.Duration
+	UpstreamTimeout     time.Duration
+	UpstreamRetries     int
+	ServeStale          time.Duration
+	ServeStaleClient    time.Duration
+	CachePrefetch       bool
 	DNSCache            bool
 	AnswerCacheSize     int
 	AnswerMinTTL        time.Duration
@@ -112,6 +118,11 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.Float64Var(&cfg.RateLimit, "rate-limit", floatEnv(getenv, "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
 	fs.IntVar(&cfg.RateBurst, "rate-burst", intEnv(getenv, "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
 	fs.DurationVar(&cfg.QueryTimeout, "query-timeout", durationEnv(getenv, "TSDNSPROXY_QUERY_TIMEOUT", constants.QueryTimeout), "timeout for one DNS query")
+	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", durationEnv(getenv, "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
+	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", intEnv(getenv, "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
+	fs.DurationVar(&cfg.ServeStale, "serve-stale", durationEnv(getenv, "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
+	fs.DurationVar(&cfg.ServeStaleClient, "serve-stale-client-timeout", durationEnv(getenv, "TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT", constants.DefaultServeStaleClientTimeout), "how long to wait on a refresh before serving the stale answer, 0 waits for the refresh")
+	fs.BoolVar(&cfg.CachePrefetch, "cache-prefetch", envBool(getenv, "TSDNSPROXY_CACHE_PREFETCH"), "refresh a cached answer in the background when a hit finds under 10% of its TTL left")
 	fs.BoolVar(&cfg.DNSCache, "dns-cache", envBoolDefault(getenv, "TSDNSPROXY_DNS_CACHE", true), "cache DNS answers")
 	fs.IntVar(&cfg.AnswerCacheSize, "cache-size", intEnv(getenv, "TSDNSPROXY_CACHE_SIZE", constants.DefaultAnswerCacheSize), "maximum cached DNS answers, 0 disables")
 	fs.DurationVar(&cfg.AnswerMinTTL, "cache-min-ttl", durationEnv(getenv, "TSDNSPROXY_CACHE_MIN_TTL", constants.DefaultAnswerMinTTL), "shortest time to keep a cached DNS answer")
@@ -168,6 +179,18 @@ func (c Config) Validate() error {
 	}
 	if c.QueryTimeout <= 0 {
 		return fmt.Errorf("query-timeout must be positive")
+	}
+	if err := backend.CheckTimeout(c.UpstreamTimeout); err != nil {
+		return fmt.Errorf("upstream-timeout: %w", err)
+	}
+	if err := backend.CheckRetries(c.UpstreamRetries); err != nil {
+		return fmt.Errorf("upstream-retries: %w", err)
+	}
+	if c.ServeStale < 0 || c.ServeStale > constants.MaxServeStale {
+		return fmt.Errorf("serve-stale must be from 0 through %s", constants.MaxServeStale)
+	}
+	if c.ServeStaleClient < 0 {
+		return fmt.Errorf("serve-stale-client-timeout must be zero or positive")
 	}
 	if c.MaxInflight < 1 {
 		return fmt.Errorf("max-inflight must be at least 1")
