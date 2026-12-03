@@ -56,6 +56,7 @@ type CacheStat struct {
 	Hits      uint64 `json:"hits,omitempty"`
 	Misses    uint64 `json:"misses,omitempty"`
 	Evictions uint64 `json:"evictions,omitempty"`
+	Stale     uint64 `json:"stale,omitempty"`
 	TTLSec    int64  `json:"ttl_sec,omitempty"`
 }
 
@@ -73,6 +74,8 @@ type Rule struct {
 	IPNames     *IPNames `json:"ipnames,omitempty"`
 	Static      *Static  `json:"static,omitempty"`
 	Zone        *Zone    `json:"zone,omitempty"`
+	Timeout     string   `json:"timeout,omitempty"`
+	Retries     *int     `json:"retries,omitempty"`
 }
 
 // Zone is zone forwarding on a rule. An empty Fallback uses the default upstreams.

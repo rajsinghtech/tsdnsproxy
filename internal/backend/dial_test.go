@@ -170,6 +170,7 @@ func TestDefaultTailnetDialSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	m.SetPolicy(Policy{Retries: 0})
 	if len(m.defaultBackends) != 1 || m.defaultBackends[0].String() != "10.0.0.53:53" {
 		t.Fatalf("default backend = %v", m.defaultBackends)
 	}

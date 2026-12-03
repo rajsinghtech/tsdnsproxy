@@ -24,6 +24,7 @@ type Metrics struct {
 	cacheHits    prometheus.Counter
 	cacheMisses  prometheus.Counter
 	cacheEvicts  prometheus.Counter
+	cacheStale   prometheus.Counter
 
 	rules            *ruleLabels
 	callers          *callerSet
@@ -114,12 +115,16 @@ func New(opts Options) *Metrics {
 			Name: "tsdnsproxy_cache_evictions_total",
 			Help: "DNS answers removed to stay within the cache size.",
 		}),
+		cacheStale: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tsdnsproxy_cache_stale_total",
+			Help: "Expired DNS answers served because a refresh failed or was slow.",
+		}),
 	}
 	callers := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "tsdnsproxy_callers",
 		Help: "Distinct client addresses that sent a query within the caller window. Capped at 10000 addresses.",
 	}, func() float64 { return float64(m.callers.count()) })
-	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts,
+	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts, m.cacheStale,
 		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, callers)
 	return m
 }
@@ -296,4 +301,12 @@ func (m *Metrics) Caller(ip netip.Addr) {
 		return
 	}
 	m.callers.add(ip)
+}
+
+// CacheStale records one expired answer served while upstream failed or was slow.
+func (m *Metrics) CacheStale() {
+	if m == nil {
+		return
+	}
+	m.cacheStale.Inc()
 }

@@ -56,6 +56,7 @@ func (s *Server) UISnapshot() ui.Snapshot {
 		Hits:      stats.Hits,
 		Misses:    stats.Misses,
 		Evictions: stats.Evictions,
+		Stale:     stats.Stale,
 	}
 	if s.answers != nil && snap.Caches.Answer.Limit == 0 {
 		snap.Caches.Answer.Limit = stats.Limit

@@ -90,6 +90,8 @@ function ruleCells(r) {
     if (r.static.apex) policy.push("apex");
   }
   if (r.zone) policy.push("zone fallback " + (join(r.zone.fallback) || "default") + (r.zone.timeout ? " timeout " + r.zone.timeout : ""));
+  if (r.timeout) policy.push("timeout " + r.timeout);
+  if (r.retries !== undefined && r.retries !== null) policy.push("retries " + r.retries);
   if (r.allow_ips && r.allow_ips.length) policy.push("allowips " + r.allow_ips.join(" "));
   if (r.allow_src && r.allow_src.length) policy.push("allowsrc " + r.allow_src.join(" "));
   if (r.ipnames && r.ipnames.allow_src && r.ipnames.allow_src.length) policy.push("allowsrc " + r.ipnames.allow_src.join(" "));
@@ -141,6 +143,7 @@ async function renderOverview() {
     ["Listeners", String((c.listeners || []).length)],
     ["Answer cache", c.caches && c.caches.answer ? String(c.caches.answer.entries) + " / " + (c.caches.answer.limit || "off") : ""],
     ["Cache hits", c.caches && c.caches.answer ? String(c.caches.answer.hits || 0) : "0"],
+    ["Stale answers", c.caches && c.caches.answer ? String(c.caches.answer.stale || 0) : "0"],
     ["Whois cache", c.caches && c.caches.whois ? String(c.caches.whois.entries) : "0"],
     ["Grant cache", c.caches && c.caches.grants ? String(c.caches.grants.entries) : "0"],
     ["Service", c.service && c.service.name ? c.service.name + " :" + c.service.port : "none"],

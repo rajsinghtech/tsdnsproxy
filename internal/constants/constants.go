@@ -33,6 +33,13 @@ const (
 	DefaultAnswerMaxTTL = time.Hour
 	// ServfailAnswerTTL is how long a server failure is remembered.
 	ServfailAnswerTTL = 5 * time.Second
+	// DefaultServeStale is how long an expired answer may be served while upstream fails.
+	DefaultServeStale = time.Hour
+	// MaxServeStale bounds -serve-stale. RFC 8767 suggests one to three days.
+	MaxServeStale = 7 * 24 * time.Hour
+	// DefaultServeStaleClientTimeout is how long a query waits on a refresh
+	// before the stale answer is returned. RFC 8767 suggests 1.8 seconds.
+	DefaultServeStaleClientTimeout = 1800 * time.Millisecond
 )
 
 // Backend configuration

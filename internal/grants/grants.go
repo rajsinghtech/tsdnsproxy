@@ -43,6 +43,12 @@ type DNSGrant struct {
 	// Zone forwards every name under the key and translates private answers.
 	// It requires DNS and a positive TranslateID.
 	Zone *ZoneConfig `json:"zone,omitempty"`
+	// Timeout bounds one attempt against one upstream for this rule.
+	// Empty uses -upstream-timeout.
+	Timeout string `json:"timeout,omitempty"`
+	// Retries is how many more passes over the upstreams follow a pass where
+	// every upstream failed. Nil uses -upstream-retries.
+	Retries *int `json:"retries,omitempty"`
 }
 
 // IPPolicy builds the translation filter for this grant.
@@ -250,6 +256,9 @@ func (p *Parser) validateGrant(grant GrantConfig) error {
 		}
 		if hasStatic && isPrefix {
 			return fmt.Errorf("static cannot use CIDR key %s", domain)
+		}
+		if err := validateUpstream(NormalizeDomain(domain), dnsGrant, isPrefix); err != nil {
+			return err
 		}
 		if dnsGrant.Zone != nil {
 			if isPrefix {
