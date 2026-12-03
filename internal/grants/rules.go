@@ -27,6 +27,15 @@ type RulesFile struct {
 	loaded  bool
 	sum     [32]byte
 	updated time.Time
+
+	// err is the last failed read or parse. It is cleared by a good load.
+	err    string
+	errAt  time.Time
+	badSum [32]byte
+	// OnError, when set, is called once for each new failure: a read error
+	// with a new message, or file contents that differ from the last bad
+	// contents. Set it before Watch starts.
+	OnError func(error)
 }
 
 // ParseRules parses a JSON or HuJSON rules document.
@@ -137,7 +146,9 @@ func cloneGrantConfig(in GrantConfig) GrantConfig {
 func (r *RulesFile) Reload() (bool, error) {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
-		return false, fmt.Errorf("read rules file: %w", err)
+		err = fmt.Errorf("read rules file: %w", err)
+		r.fail(err, [32]byte{})
+		return false, err
 	}
 	sum := sha256.Sum256(data)
 	r.mu.RLock()
@@ -148,10 +159,15 @@ func (r *RulesFile) Reload() (bool, error) {
 	}
 	cfg, err := ParseRules(data)
 	if err != nil {
-		return false, fmt.Errorf("rules file %s: %w", r.path, err)
+		err = fmt.Errorf("rules file %s: %w", r.path, err)
+		r.fail(err, sum)
+		return false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.err = ""
+	r.errAt = time.Time{}
+	r.badSum = [32]byte{}
 	if r.loaded && sum == r.sum {
 		return false, nil
 	}
@@ -160,6 +176,40 @@ func (r *RulesFile) Reload() (bool, error) {
 	r.loaded = true
 	r.updated = time.Now()
 	return true, nil
+}
+
+// fail records a failed load. The previous rules stay in place.
+func (r *RulesFile) fail(err error, sum [32]byte) {
+	r.mu.Lock()
+	msg := err.Error()
+	var fresh bool
+	switch {
+	case r.err == "":
+		fresh = true
+	case sum == [32]byte{}:
+		fresh = msg != r.err
+	default:
+		fresh = sum != r.badSum
+	}
+	r.err = msg
+	r.errAt = time.Now()
+	r.badSum = sum
+	hook := r.OnError
+	r.mu.Unlock()
+	if fresh && hook != nil {
+		hook(err)
+	}
+}
+
+// LastError is the last failed load and when it happened, or empty when the
+// last load succeeded. While it is set, Current serves the last good rules.
+func (r *RulesFile) LastError() (string, time.Time) {
+	if r == nil {
+		return "", time.Time{}
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.err, r.errAt
 }
 
 // Updated is when the current rules were last loaded successfully.
