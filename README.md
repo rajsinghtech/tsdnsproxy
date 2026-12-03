@@ -68,7 +68,9 @@ tsdnsproxy -auth-key tskey-auth-REPLACE-ME
 
 ## Configuration
 
-Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
+Flags and environment variables. Durations use Go syntax (`10s`, `5m`). A flag on the command line wins over its environment variable. An environment value that does not parse, such as `TSDNSPROXY_CACHE_TTL=30` without a unit, stops the process at startup unless the flag is also set. Booleans accept `1`, `true`, `yes`, `on`, `0`, `false`, `no`, and `off`.
+
+With `-override-dns` empty, the default upstreams are the `nameserver` lines in `/etc/resolv.conf`. A missing file, or one with no `nameserver` line, stops the process at startup.
 
 | Flag | Environment | Default |
 | --- | --- | --- |
