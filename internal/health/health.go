@@ -13,12 +13,29 @@ import (
 // Tailnet reports whether the node is up and the hostname to show.
 type Tailnet func(ctx context.Context) (connected bool, hostname string)
 
+// Grants reports the grant capability and loaded rule counts.
+type Grants func() GrantStatus
+
+// GrantStatus is the /health view of grants and rules.
+type GrantStatus struct {
+	CapName string
+	// Checked is false until the node's packet filter has been read.
+	Checked bool
+	// Granted is true when a grant for CapName reaches the node.
+	Granted    bool
+	GrantRules int
+	FileRules  int
+}
+
 // State is the readiness view shared by listeners and the HTTP server.
 type State struct {
 	listeners atomic.Int32
 	failed    atomic.Bool
 	shutting  atomic.Bool
 	Tailnet   Tailnet
+	// Grants, when set, adds cap and rules fields to /health.
+	// Set it before Start.
+	Grants Grants
 }
 
 // AddListener records one bound DNS listener.
@@ -140,6 +157,19 @@ type statusBody struct {
 		Connected bool   `json:"connected"`
 		Hostname  string `json:"hostname"`
 	} `json:"tailscale"`
+	Cap   *capBody   `json:"cap,omitempty"`
+	Rules *rulesBody `json:"rules,omitempty"`
+}
+
+type capBody struct {
+	Name    string `json:"name"`
+	Checked bool   `json:"checked"`
+	Granted bool   `json:"granted"`
+}
+
+type rulesBody struct {
+	Grant int `json:"grant"`
+	File  int `json:"file"`
 }
 
 func (s *Server) snapshot(ctx context.Context) statusBody {
@@ -157,6 +187,11 @@ func (s *Server) snapshot(ctx context.Context) statusBody {
 		body.Tailscale.Hostname = host
 	}
 	body.Ready = s.state.Ready(ctx)
+	if s.state.Grants != nil {
+		g := s.state.Grants()
+		body.Cap = &capBody{Name: g.CapName, Checked: g.Checked, Granted: g.Granted}
+		body.Rules = &rulesBody{Grant: g.GrantRules, File: g.FileRules}
+	}
 	return body
 }
 

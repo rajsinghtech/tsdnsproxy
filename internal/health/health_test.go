@@ -28,6 +28,25 @@ func TestReadyRequiresListenerAndTailnet(t *testing.T) {
 	}
 }
 
+func TestHealthGrantFields(t *testing.T) {
+	state := &State{Grants: func() GrantStatus {
+		return GrantStatus{CapName: "example.com/cap/dns", Checked: true, Granted: false, GrantRules: 0, FileRules: 2}
+	}}
+	srv := &Server{state: state}
+	rr := httptest.NewRecorder()
+	srv.health(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw["cap"]); got != `{"name":"example.com/cap/dns","checked":true,"granted":false}` {
+		t.Fatalf("cap = %s", got)
+	}
+	if got := string(raw["rules"]); got != `{"grant":0,"file":2}` {
+		t.Fatalf("rules = %s", got)
+	}
+}
+
 func TestHTTPHandlers(t *testing.T) {
 	state := &State{Tailnet: func(context.Context) (bool, string) { return true, "dns" }}
 	state.AddListener()
@@ -44,6 +63,9 @@ func TestHTTPHandlers(t *testing.T) {
 	}
 	if !body.Ready || body.Listeners != 1 || !body.Tailscale.Connected || body.Tailscale.Hostname != "dns" {
 		t.Fatalf("%+v", body)
+	}
+	if body.Cap != nil || body.Rules != nil {
+		t.Fatalf("cap fields without Grants: %+v", body)
 	}
 
 	rr = httptest.NewRecorder()

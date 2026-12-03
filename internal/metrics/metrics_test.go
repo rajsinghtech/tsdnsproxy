@@ -43,6 +43,36 @@ func TestMetricsHandler(t *testing.T) {
 	}
 }
 
+func TestGrantMetrics(t *testing.T) {
+	m := New()
+	view := GrantView{CapName: "example.com/cap/dns", FileRules: 2}
+	m.WatchGrants(func() GrantView { return view })
+	scrape := func() string {
+		rr := httptest.NewRecorder()
+		m.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		body, _ := io.ReadAll(rr.Body)
+		return string(body)
+	}
+	text := scrape()
+	for _, want := range []string{
+		`tsdnsproxy_cap_info{cap_name="example.com/cap/dns"} 1`,
+		"tsdnsproxy_cap_granted 0",
+		`tsdnsproxy_rules{source="file"} 2`,
+		`tsdnsproxy_rules{source="grant"} 0`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %s\n%s", want, text)
+		}
+	}
+	view.Granted, view.GrantRules = true, 3
+	text = scrape()
+	for _, want := range []string{"tsdnsproxy_cap_granted 1", `tsdnsproxy_rules{source="grant"} 3`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %s after update\n%s", want, text)
+		}
+	}
+}
+
 func TestNilMetrics(t *testing.T) {
 	var m *Metrics
 	m.Query("udp", "", "", time.Second)
@@ -54,6 +84,7 @@ func TestNilMetrics(t *testing.T) {
 	m.CacheHit()
 	m.CacheMiss()
 	m.CacheEviction(1)
+	m.WatchGrants(func() GrantView { return GrantView{} })
 	if m.Handler() == nil {
 		t.Fatal("nil handler")
 	}
