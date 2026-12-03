@@ -29,6 +29,9 @@
 ### Fixed
 
 - Authoritative `translateid` rules (0 through 65535) pass an upstream NXDOMAIN through as NXDOMAIN and a name with no A (or, with `translateid: 0`, no AAAA) as NODATA, each with the upstream SOA. Both were SERVFAIL. Every upstream A record is answered instead of only the first, and answers keep the upstream TTL instead of a fixed 300 seconds. Upstream SERVFAIL, REFUSED, and timeouts are still SERVFAIL.
+- One invalid rule in a grant object no longer drops the whole object. Only that key is dropped, and the log names it in `dropping invalid grant rule`.
+- An unknown field in a grant, for example `translate_id`, is logged as `ignoring unknown field in grant rule` instead of being ignored silently. In `-rules-file` it is an error, so a misspelled field stops startup or keeps the previous rules on reload: `rule example.internal: unknown field "dnss"`.
+- `dns` or `rewrite` on a CIDR key, which do nothing there, are logged as a warning.
 
 ## 1.2.0 - 2026-10-20
 
