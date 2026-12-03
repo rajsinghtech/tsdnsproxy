@@ -138,3 +138,26 @@ func (r *run) shippedFilesCheck() {
 	}
 	r.rec("removed-env", "K2", "shipped k8s manifests and Dockerfile pass no removed flag", "none", got, len(flagHits) == 0)
 }
+
+var removedFlagNames = []string{"service", "accept-routes", "dial", "dns-cache", "serve-stale-client-timeout", "cache-prefetch",
+	"query-timeout", "max-message-bytes", "metrics-caller-window", "rules-only", "refuse-unmatched", "cache-ttl",
+	"ui-cap", "ui-groups", "ui-audit-cap", "ui-audit-groups", "ui-trusted-proxy-cidrs", "ui-trusted-proxy-tags",
+	"ui-user-header", "ui-name-header", "ui-groups-header", "ui-local-addr"}
+
+// removedFlagChecks passes each removed flag alone. The process must exit
+// non-zero with a line that names the flag and says what to use instead.
+func (r *run) removedFlagChecks() {
+	var bad []string
+	for _, f := range removedFlagNames {
+		code, out := RunOnce(r.image, []string{"-" + f + "=x"}, nil, 15*time.Second)
+		line := lineWith(out, "-"+f+" was removed")
+		if code <= 0 || line == "" || !(strings.Contains(line, "use ") || strings.Contains(line, "unset") || strings.Contains(line, "fixed") || strings.Contains(line, "always")) {
+			bad = append(bad, fmt.Sprintf("-%s (exit=%d: %s)", f, code, lastLine(out)))
+		}
+	}
+	got := fmt.Sprintf("all %d exit non-zero naming a replacement", len(removedFlagNames))
+	if len(bad) > 0 {
+		got = strings.Join(bad, "; ")
+	}
+	r.rec("flags", "F4", fmt.Sprintf("each of the %d removed flags stops startup and names the replacement", len(removedFlagNames)), "non-zero exit, message names the replacement", got, len(bad) == 0)
+}

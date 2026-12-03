@@ -301,6 +301,9 @@ func classify(out string) (accepted bool, why string) {
 	if strings.Contains(out, "flag provided but not defined") {
 		return false, "unknown flag"
 	}
+	if strings.Contains(out, "was removed in") {
+		return false, "removed: " + lineWith(out, "was removed in")
+	}
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "invalid value") || strings.Contains(line, "invalid boolean") {
 			return false, strings.TrimSpace(line)
@@ -356,6 +359,9 @@ func (r *run) startupChecks() {
 		r.flagParse(mainOnlyFlags, "flags", "F2", "flags added after v1.2.0 are accepted", true)
 	} else {
 		r.na("flags", "F2", "flags added after v1.2.0", "not in v1.2.0")
+	}
+	if r.profile == profV121 {
+		r.removedFlagChecks()
 	}
 	r.flagParse(v121NewFlags, "flags", "F3", "v1.2.1 flags (-ui-viewers, -ui-auditors, -ui-trusted-proxies, -grants, -unmatched, -peer-cache-ttl) are accepted", true)
 

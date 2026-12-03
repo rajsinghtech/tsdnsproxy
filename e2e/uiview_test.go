@@ -234,14 +234,21 @@ func (r *run) uiViewChecks(clients map[string]*tsnet.Server, v4, dns4 string) {
 	var keyed []string
 	for _, k := range []string{"example.internal", "zone.example", "corp.example", "static.example"} {
 		for _, m := range objsWith(vw.objs, k) {
+			d, _ := m["domain"].(string)
+			if d == "" {
+				d, _ = m["key"].(string)
+			}
+			if strings.TrimSuffix(d, ".") != k {
+				continue
+			}
 			if kind, _ := m["kind"].(string); kind != "" {
 				keyed = append(keyed, k+"="+kind)
 				break
 			}
 		}
 	}
-	r.rec("ui-view", "V1", "viewer sees rule keys and kinds", "4 rules-file keys with a kind",
-		strings.Join(keyed, ", "), len(keyed) == 4)
+	want := "example.internal=4via6, zone.example=zone, corp.example=rewrite, static.example=static"
+	r.rec("ui-view", "V1", "viewer sees rule keys and kinds", want, strings.Join(keyed, ", "), strings.Join(keyed, ", ") == want)
 	r.rec("ui-view", "V2", "viewer does not see raw capmap JSON", "marker absent",
 		fmt.Sprint(strings.Contains(vw.body, rawCapMarker)), !strings.Contains(vw.body, rawCapMarker))
 	leaked := []string{}

@@ -1,8 +1,10 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"tailscale.com/tailcfg"
@@ -72,12 +74,19 @@ func (r *run) proxyAccessChecks(clients map[string]*tsnet.Server, v4 string, ali
 		got := ""
 		pass := true
 		for _, p := range c.paths {
-			code, _ := HTTPGet(clients[c.who].HTTPClient(), base+p, c.hdr)
+			code, body := HTTPGet(clients[c.who].HTTPClient(), base+p, c.hdr)
 			ok := code == 200
+			note := ""
+			if p == "/api/peers" && !c.allow && code == 200 {
+				// The Peers view is shared: a non-auditor gets only its own
+				// entry, without raw capmap JSON.
+				ok = !r.peersScoped(body, c.who)
+				note = map[bool]string{true: "(self only)", false: "(LEAK)"}[!ok]
+			}
 			if ok != c.allow {
 				pass = false
 			}
-			got += fmt.Sprintf("%s=%d ", shortPath(p), code)
+			got += fmt.Sprintf("%s=%d%s ", shortPath(p), code, note)
 		}
 		want := "403 on each"
 		if c.allow {
@@ -92,4 +101,27 @@ func shortPath(p string) string {
 		return u.Path + "?peer=other"
 	}
 	return p
+}
+
+// peersScoped reports whether a /api/peers body seen by who holds only who's
+// own entry and no raw capmap JSON.
+func (r *run) peersScoped(body, who string) bool {
+	var doc struct {
+		Scope string `json:"scope"`
+	}
+	_ = json.Unmarshal([]byte(body), &doc)
+	if doc.Scope == "any" || strings.Contains(body, rawCapMarker) {
+		return false
+	}
+	for _, h := range []string{"alice", "bob", "carol", "uiproxy"} {
+		if h == who {
+			continue
+		}
+		for _, p := range r.tn.NodeAddrs(h) {
+			if strings.Contains(body, `"`+p.Addr().String()+`"`) {
+				return false
+			}
+		}
+	}
+	return true
 }
