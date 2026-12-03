@@ -46,7 +46,7 @@ subjects:
   namespace: tsdnsproxy
 ---
 # Rules applied to every client. Same shape as one grant value.
-# An ACL grant for the same domain wins unless TSDNSPROXY_RULES_ONLY=true.
+# An ACL grant for the same domain wins unless TSDNSPROXY_GRANTS=false.
 apiVersion: v1
 kind: ConfigMap
 metadata:

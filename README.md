@@ -22,7 +22,7 @@ This project is built by the Tailscale community. It is not an official Tailscal
 
 1. Read the client address. On a tailnet listener, whois identifies the node. A rules file does not need whois to authorize the query. Split DNS aimed at this node's tailnet address does not use port 53: MagicDNS sends DNS-over-HTTPS to the node's PeerAPI path `/dns-query`. That request is answered here, and the peer's tailnet address is the client address.
 2. Load the rules file, when one is set, and the grants under `-cap-name`.
-3. Use the longest matching domain. A CIDR key matches the resolved IPv4 address instead of the query name. An ACL grant replaces a file rule for the same key unless `-rules-only` is set.
+3. Use the longest matching domain. A CIDR key matches the resolved IPv4 address instead of the query name. An ACL grant replaces a file rule for the same key unless `-grants=false` is set.
 4. Forward, rewrite, translate, or synthesize the answer.
 5. Cache that answer. The key is the question name, type, class, the DO and CD bits, and a hash of the effective rules. Peers with the same rules share an entry. A rule that reads the client address, such as `allowsrc` or `a` set to `direct`, also includes that address.
 6. On UDP, shrink the answer to the client buffer and set `TC` when it does not fit. The client should retry over TCP.
@@ -68,7 +68,7 @@ tsdnsproxy -auth-key tskey-auth-REPLACE-ME
 
 ## Configuration
 
-Flags and environment variables. Durations use Go syntax (`10s`, `5m`). A flag on the command line wins over its environment variable. An environment value that does not parse, such as `TSDNSPROXY_CACHE_TTL=30` without a unit, stops the process at startup unless the flag is also set. Booleans accept `1`, `true`, `yes`, `on`, `0`, `false`, `no`, and `off`.
+Flags and environment variables. Durations use Go syntax (`10s`, `5m`). A flag on the command line wins over its environment variable. An environment value that does not parse, such as `TSDNSPROXY_PEER_CACHE_TTL=30` without a unit, stops the process at startup unless the flag is also set. Booleans accept `1`, `true`, `yes`, `on`, `0`, `false`, `no`, and `off`.
 
 With `-override-dns` empty, the default upstreams are the `nameserver` lines in `/etc/resolv.conf`. A missing file, or one with no `nameserver` line, stops the process at startup.
 
@@ -91,9 +91,9 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-override-dns` | `TSDNSPROXY_OVERRIDE_DNS` | host resolvers |
 | `-cap-name` | `TSDNSPROXY_CAP_NAME` | `rajsingh.info/cap/tsdnsproxy` |
 | `-rules-file` | `TSDNSPROXY_RULES_FILE` | empty |
-| `-rules-only` | `TSDNSPROXY_RULES_ONLY` | `false` |
-| `-refuse-unmatched` | `TSDNSPROXY_REFUSE_UNMATCHED` | `false` |
-| `-cache-ttl` | `TSDNSPROXY_CACHE_TTL` | `5m` |
+| `-grants` | `TSDNSPROXY_GRANTS` | `true` |
+| `-unmatched` | `TSDNSPROXY_UNMATCHED` | `forward` |
+| `-peer-cache-ttl` | `TSDNSPROXY_PEER_CACHE_TTL` | `5m` |
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
 | `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
 | `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
@@ -133,7 +133,7 @@ Listen addresses other than wildcard and loopback are bound with tsnet.
 
 See `CHANGELOG.md` for renamed flags.
 
-`-cache-ttl` is the whois and grant cache. The answer cache uses the flags below.
+`-peer-cache-ttl` is the whois and grant cache. The answer cache uses the flags below.
 
 ## Workload identity federation
 
@@ -211,7 +211,7 @@ Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its c
 
 Grants are read from one capability. The default name is `rajsingh.info/cap/tsdnsproxy`. Set `-cap-name` to a domain and path such as `example.com/cap/dns` to read a different key. An `http://` or `https://` prefix is accepted. Other capability names are ignored.
 
-The capability name is logged at startup as `grant capability`. After the tailnet is up, the node reads its own packet filter once a minute. When no grant for the capability reaches the node, it logs a `warn` on the first check and repeats it at most every 15 minutes while that stays true. A grant only reaches the node when its `dst` covers it, so a typo in the capability name or a `dst` that misses the node looks the same. `-rules-only` turns the warning off. `/health` and `/metrics` show the result.
+The capability name is logged at startup as `grant capability`. After the tailnet is up, the node reads its own packet filter once a minute. When no grant for the capability reaches the node, it logs a `warn` on the first check and repeats it at most every 15 minutes while that stays true. A grant only reaches the node when its `dst` covers it, so a typo in the capability name or a `dst` that misses the node looks the same. `-grants=false` turns the warning off. `/health` and `/metrics` show the result.
 
 A rules file is one JSON or HuJSON object with the same shape as a single grant value. HuJSON allows comments and trailing commas. It applies to every client.
 
@@ -233,7 +233,7 @@ tsdnsproxy -auth-key tskey-auth-REPLACE-ME -rules-file /etc/tsdnsproxy/rules.jso
 
 With that rule, `10.0.0.1` is translated with site id 1. An A query returns no A record. The AAAA answer is `fd7a:115c:a1e0:b1a:0:1:a00:1`.
 
-Whois still runs, and the caller is logged at `debug`. If whois fails, the file rules are used anyway. An ACL grant wins for any domain or CIDR it defines. `-rules-only` ignores ACL grants and requires a rules file.
+Whois still runs, and the caller is logged at `debug`. If whois fails, the file rules are used anyway. An ACL grant wins for any domain or CIDR it defines. `-grants=false` ignores ACL grants and requires a rules file.
 
 The file is checked at startup. A bad file exits the process. `SIGHUP`, or replacing the file, reloads it. A bad reload keeps the previous rules. Rename the file into place so a reader never sees a partial document.
 
@@ -241,11 +241,11 @@ The file is checked at startup. A bad file exits the process. `SIGHUP`, or repla
 
 ### Allow-list only
 
-By default a name that matches no rule is forwarded to the default upstreams. `-refuse-unmatched` answers REFUSED instead, and nothing is sent upstream. The answer is not authoritative and has no records.
+By default a name that matches no rule is forwarded to the default upstreams. `-unmatched=refuse` answers REFUSED instead, and nothing is sent upstream. The answer is not authoritative and has no records.
 
 Use it when clients on this tailnet should get only the names you list, for example a tailnet you share with people you do not fully trust. Matched rules work as usual, including rules whose `dns` is empty or whose `zone.fallback` uses the default upstreams. With ACL grants, a caller with no grant matches no rule, so every query from it is refused.
 
-ACL grants count as rules. On a tailnet whose policy you do not control, its admins can grant any name and any upstream, so also set `-rules-only` there.
+ACL grants count as rules. On a tailnet whose policy you do not control, its admins can grant any name and any upstream, so also set `-grants=false` there.
 
 REFUSED is used rather than NXDOMAIN because the name may exist. A client resolver can try its next server, and nothing caches a false negative. Query logs show the action `refuse`.
 
@@ -423,7 +423,7 @@ Each client query that reaches rule matching is counted under the rule that answ
 The per-rule metrics have two labels:
 
 - `rule`: the configured key that matched, for example `example.internal` or `*.apps.example.internal`. `default` means no rule matched. `other` collects every rule key after the first `-metrics-rule-limit` distinct keys.
-- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, `default`, or `refuse`. `refuse` is an unmatched name answered REFUSED under `-refuse-unmatched`.
+- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, `default`, or `refuse`. `refuse` is an unmatched name answered REFUSED under `-unmatched=refuse`.
 
 Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
 

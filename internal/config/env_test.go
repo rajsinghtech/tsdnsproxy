@@ -10,7 +10,7 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 	for _, tc := range []struct {
 		key, value, want string
 	}{
-		{"TSDNSPROXY_CACHE_TTL", "30", `TSDNSPROXY_CACHE_TTL="30" is not valid for -cache-ttl`},
+		{"TSDNSPROXY_PEER_CACHE_TTL", "30", `TSDNSPROXY_PEER_CACHE_TTL="30" is not valid for -peer-cache-ttl`},
 		{"TSDNSPROXY_UPSTREAM_TIMEOUT", "fast", "-upstream-timeout"},
 		{"TSDNSPROXY_MAX_INFLIGHT", "10abc", "-max-inflight: want a whole number"},
 		{"TSDNSPROXY_UI_HISTORY", "1e3", "-ui-history"},
@@ -26,20 +26,20 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 }
 
 func TestParseReportsEveryBadEnvValue(t *testing.T) {
-	env := map[string]string{"TSDNSPROXY_CACHE_TTL": "30", "TSDNSPROXY_RATE_BURST": "x"}
+	env := map[string]string{"TSDNSPROXY_PEER_CACHE_TTL": "30", "TSDNSPROXY_RATE_BURST": "x"}
 	_, err := parse(nil, func(k string) string { return env[k] })
-	if err == nil || !strings.Contains(err.Error(), "-cache-ttl") || !strings.Contains(err.Error(), "-rate-burst") {
+	if err == nil || !strings.Contains(err.Error(), "-peer-cache-ttl") || !strings.Contains(err.Error(), "-rate-burst") {
 		t.Fatalf("err %v", err)
 	}
 }
 
 func TestFlagOverridesBadEnvValue(t *testing.T) {
-	env := map[string]string{"TSDNSPROXY_CACHE_TTL": "30"}
-	cfg, err := parse([]string{"-cache-ttl", "45s"}, func(k string) string { return env[k] })
+	env := map[string]string{"TSDNSPROXY_PEER_CACHE_TTL": "30"}
+	cfg, err := parse([]string{"-peer-cache-ttl", "45s"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CacheTTL != 45*time.Second {
-		t.Fatalf("cache ttl %v", cfg.CacheTTL)
+	if cfg.PeerCacheTTL != 45*time.Second {
+		t.Fatalf("cache ttl %v", cfg.PeerCacheTTL)
 	}
 }
