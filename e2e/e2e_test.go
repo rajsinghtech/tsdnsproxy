@@ -344,7 +344,7 @@ func (r *run) flagParse(set map[string]string, area, prefix, expect string, want
 		pass = len(rejected) == len(names)
 	}
 	c := Check{Area: area, ID: prefix, Name: fmt.Sprintf("%d flags parse", len(names)), Expect: expect, Got: got, Status: map[bool]string{true: "pass", false: "fail"}[pass]}
-	if prefix == "F1" && r.profile == profV121 {
+	if (prefix == "F1" || prefix == "F2") && r.profile == profV121 {
 		c.Status = "info"
 	}
 	r.add(c)
@@ -360,9 +360,13 @@ func (r *run) startupChecks() {
 	r.flagParse(v121NewFlags, "flags", "F3", "v1.2.1 flags (-ui-viewers, -ui-auditors, -ui-trusted-proxies, -grants, -unmatched, -peer-cache-ttl) are accepted", true)
 
 	// Bad environment value.
-	code, out := RunOnce(r.image, nil, map[string]string{"TSDNSPROXY_CACHE_TTL": "30", "TS_AUTHKEY": "tskey-auth-e2e", "TS_CONTROLURL": "http://127.0.0.1:9", "TSDNSPROXY_OVERRIDE_DNS": "127.0.0.1:53"}, 8*time.Second)
-	r.rec("startup", "S1", "bad env value TSDNSPROXY_CACHE_TTL=30", "exit at startup with the variable named",
-		fmt.Sprintf("exit=%d: %s", code, lastLine(out)), code > 0 && strings.Contains(out, "TSDNSPROXY_CACHE_TTL"))
+	ttlVar := "TSDNSPROXY_CACHE_TTL"
+	if r.profile == profV121 {
+		ttlVar = "TSDNSPROXY_PEER_CACHE_TTL"
+	}
+	code, out := RunOnce(r.image, nil, map[string]string{ttlVar: "30", "TS_AUTHKEY": "tskey-auth-e2e", "TS_CONTROLURL": "http://127.0.0.1:9", "TSDNSPROXY_OVERRIDE_DNS": "127.0.0.1:53"}, 8*time.Second)
+	r.rec("startup", "S1", "bad env value "+ttlVar+"=30", "exit at startup with the variable named",
+		fmt.Sprintf("exit=%d: %s", code, lastLine(out)), code > 0 && strings.Contains(out, ttlVar))
 	// Rules file with an unknown field.
 	rulesDir := filepath.Join(r.dir, "badrules")
 	_ = os.MkdirAll(rulesDir, 0o755)
@@ -430,7 +434,7 @@ func (r *run) functional(clients map[string]*tsnet.Server) {
 	_ = os.MkdirAll(rulesDir, 0o755)
 	rulesPath := filepath.Join(rulesDir, "rules.json")
 	writeAtomic(t, rulesPath, r.rulesJSON("192.0.2.10", ""))
-	r.setGrants(dnsGrant(r.grantRule()))
+	r.setGrants(dnsGrant(r.markedGrant()))
 
 	o := proxyOpts{host: "dnsproxy-func", httpPort: FreePort(t), dnsPort: FreePort(t), uiLocal: FreePort(t), rulesFile: true, ui: "full"}
 	name := "e2e-" + r.rep.Label + "-func"
@@ -508,6 +512,7 @@ func (r *run) functional(clients map[string]*tsnet.Server) {
 	}
 	r.healthChecks(o)
 	r.uiChecks(clients, v4, o)
+	r.uiViewChecks(clients, v4, dns4)
 	r.latency(alice, dns4, fmt.Sprintf("127.0.0.1:%d", o.dnsPort))
 	r.grantParsing(alice, dns4, name)
 	r.lastGood(alice, dns4, o, name)
@@ -587,7 +592,7 @@ func (r *run) uiChecks(clients map[string]*tsnet.Server, v4 string, o proxyOpts)
 		{"U7", "uiproxy", "/api/config", with("dns-viewers"), allow, "trusted tag proxy, user in a viewer group"},
 		{"U8", "uiproxy", "/api/queries", with("dns-viewers"), deny, "trusted tag proxy, viewer group reads queries"},
 		{"U9", "uiproxy", "/api/queries", with("dns-admins"), map[string]int{profV120: 403, profLegacy: 403, profV121: 200}, "trusted tag proxy, user in an auditor group (proxy node lacks the audit cap; v1.2.1 is OR)"},
-		{"U10", "uiproxy", "/api/config", with("other"), deny, "trusted tag proxy, user in no listed group"},
+		{"U10", "uiproxy", "/api/config", with("other"), deny, "trusted tag proxy that holds the view cap (as v1.2.0 required), user in no listed group"},
 		{"U11", "uiproxy", "/api/config", nil, deny, "trusted tag proxy with no user header"},
 	}
 	for _, c := range cases {
