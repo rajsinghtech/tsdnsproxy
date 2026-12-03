@@ -162,15 +162,15 @@ A hit that finds less than a tenth of the answer's lifetime left refreshes it in
 
 `-ui-addr` serves a read-only site with `tsnet.Listen` on the tailnet. The default is `:80`. It is not the pod HTTP port (`-http-addr`). `-ui-addr=` or `TSDNSPROXY_UI_ADDR=-` turns the site off.
 
-The pages are Overview, Rules, Peers, Queries, Access, Backends, and Lookup. Assets are embedded. There is no CDN. The JSON endpoints are `/api/config`, `/api/peers`, `/api/queries`, `/api/access`, and `/api/lookup`.
+The site is one page with a status line, Lookup, the rules, recently seen peers, and recent queries. Assets are embedded. There is no CDN. The JSON endpoints are `/api/config`, `/api/peers`, `/api/queries`, and `/api/lookup`.
 
-`-ui-viewers` lists who may open the site, and `-ui-auditors` lists who may also open Peers, Queries, and Access, which show user identities and raw grants. Both are comma-separated. An entry that contains `/`, such as `example.com/cap/dns/ui`, is a capability. Any other entry, such as `dns-admins`, is a group name, matched exactly. Any match passes:
+`-ui-viewers` lists who may open the site, and `-ui-auditors` lists who may also see recent queries and other peers, which show user identities and raw grant values, and use Lookup for another peer. Other viewers see only their own peer, with rule keys and kinds. Both are comma-separated. An entry that contains `/`, such as `example.com/cap/dns/ui`, is a capability. Any other entry, such as `dns-admins`, is a group name, matched exactly. Any match passes:
 
 - A direct tailnet viewer passes when its node holds a listed capability. WhoIs does not include groups, so a direct viewer cannot pass on a group.
 - A user behind a trusted proxy passes only when the forwarded groups include a listed group. The proxy node's own capabilities never count for the users behind it, so a tag proxy that should admit users needs a group in the list.
 - A trusted-CIDR proxy is not a tailnet node. Its users view when `-ui-viewers` lists no groups, and need a listed group otherwise.
 
-Anyone who passes `-ui-auditors` may also open the pages `-ui-viewers` covers. An empty `-ui-viewers` lets any identified viewer open the site. An empty `-ui-auditors` lets nobody open the audit pages.
+Anyone who passes `-ui-auditors` may also open the site. An empty `-ui-viewers` lets any identified viewer open the site. An empty `-ui-auditors` lets nobody see recent queries or look up another peer.
 
 `-ui-trusted-proxies` lists the proxies whose connections carry the viewer in headers, for example `tag:proxy,10.0.0.0/8`. An entry that starts with `tag:` is a node tag, and any other entry is a CIDR. The headers are `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`, a comma-separated list. A trusted proxy with no user header is rejected, and the proxy node is not a viewer on its own. A connection from a listed CIDR is not passed to WhoIs. Headers from any other connection are ignored, so a client cannot spoof a login or a group.
 
@@ -178,7 +178,7 @@ When `-ui-trusted-proxies` lists a CIDR, the site is also served on `-http-addr`
 
 `GET /healthz` and `HEAD /healthz` return 200 with an empty body. They do not require a viewer. Use that path for a proxy health check.
 
-Peers, Queries, and Access show the viewer. A proxied viewer is marked `via proxy`, and the process logs that login.
+The page shows the viewer. A proxied viewer is marked `via proxy`, and the process logs that login.
 
 `-ui-history` is how many recent queries are kept in memory. `0` disables the log. The log records the peer, the question, the matched rule, the action, the upstream that answered, the rcode, and whether the answer cache hit. It does not record auth keys. Text matching `tskey-` is replaced with `tskey-redacted`.
 
@@ -291,7 +291,7 @@ A `static` rule answers from the config. The query is not forwarded.
 
 `allowsrc`, `allowips`, and `denyips` on the winning rule still apply. A single-label wildcard beats a zone rule of the same parent for that one label. Extra labels under the wildcard still use the zone rule.
 
-The synthetic SOA is owned by the exact name, or by the wildcard parent. Its minimum is the static TTL, so NODATA can be cached. Positive static answers use the answer cache. `allowsrc` puts the client address in the cache key. The Rules tab and Lookup show the static addresses. Lookup does not query upstream unless resolve is requested.
+The synthetic SOA is owned by the exact name, or by the wildcard parent. Its minimum is the static TTL, so NODATA can be cached. Positive static answers use the answer cache. `allowsrc` puts the client address in the cache key. The rules table and Lookup show the static addresses. Lookup does not query upstream unless resolve is requested.
 
 ### Zone forwarding
 

@@ -21,20 +21,11 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 			return Snapshot{
 				Version:   "dev",
 				CapName:   "example.com/cap/dns",
-				Rules:     []Rule{{Domain: "example.internal", Source: "rules", Backends: []string{"10.0.0.53:53"}}},
+				Rules:     []Rule{{Domain: "example.internal", Source: "rules", Kind: "forward", Backends: []string{"10.0.0.53:53"}}},
 				Caches:    Caches{Answer: CacheStat{Enabled: true, Entries: 1, Limit: 10, Hits: 3}},
 				Service:   Service{Name: "svc:dns", Port: 53, State: "listening"},
 				Listeners: []Listener{{Proto: "udp", Addr: ":53", State: "listening"}},
-				Backends:  []Backend{{Address: "10.0.0.53:53", Mode: "tailnet", Healthy: true}},
 			}
-		},
-		Peers: func() []Peer {
-			return []Peer{{
-				ID:    "a.example.ts.net",
-				Node:  "a.example.ts.net",
-				Caps:  []string{`{"token":"tskey-auth-zzzz"}`},
-				Rules: []Rule{{Domain: "example.internal", Source: "grant"}},
-			}}
 		},
 		History: ring,
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
@@ -69,7 +60,7 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 	if err := json.Unmarshal(cfg.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "cap_name", "rules", "caches", "listeners", "backends", "service", "uptime_sec", "history_enabled"} {
+	for _, key := range []string{"version", "cap_name", "rules", "caches", "listeners", "service", "uptime_sec", "history_enabled"} {
 		if _, ok := snap[key]; !ok {
 			t.Fatalf("missing %s in %s", key, cfg.Body.String())
 		}
@@ -92,9 +83,10 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 	if strings.Contains(queries.Body.String(), "tskey-auth-secret") {
 		t.Fatalf("query leaked a key: %s", queries.Body.String())
 	}
-	peers := call(h, "192.0.2.1:9", "/api/peers")
-	if strings.Contains(peers.Body.String(), "zzzz") || !strings.Contains(peers.Body.String(), "tskey-redacted") {
-		t.Fatalf("caps %s", peers.Body.String())
+	for _, gone := range []string{"/api/access"} {
+		if res := call(h, "192.0.2.1:9", gone); res.Code != http.StatusNotFound {
+			t.Fatalf("%s %d, want 404", gone, res.Code)
+		}
 	}
 	post := httptest.NewRequest(http.MethodPost, "/api/config", nil)
 	post.RemoteAddr = "192.0.2.1:9"
@@ -114,7 +106,7 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 	}
 	page := call(h, "192.0.2.1:9", "/")
 	body, _ := io.ReadAll(page.Result().Body)
-	if !strings.Contains(string(body), "Overview") || strings.Contains(string(body), "http://") || strings.Contains(string(body), "https://") {
+	if !strings.Contains(string(body), "Test a name") || strings.Contains(string(body), "Overview") || strings.Contains(string(body), "http://") || strings.Contains(string(body), "https://") {
 		t.Fatalf("page %s", body)
 	}
 }

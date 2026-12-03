@@ -64,7 +64,7 @@ func TestTrustedCIDRProxy(t *testing.T) {
 	if auditMiss.Code != http.StatusForbidden {
 		t.Fatalf("audit group miss %d", auditMiss.Code)
 	}
-	auditHit := callLocal(h, "192.0.2.10:9", "/api/access", map[string]string{
+	auditHit := callLocal(h, "192.0.2.10:9", "/api/queries", map[string]string{
 		"Tailscale-User-Login": "auditor@example.com",
 		"X-Tailscale-Groups":   "dns-auditors",
 	})

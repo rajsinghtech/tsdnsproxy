@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"testing"
@@ -8,7 +9,7 @@ import (
 
 // auditPaths are the views that show other callers: raw grants, queries,
 // and access.
-var auditPaths = []string{"/api/peers", "/api/peers?id=laptop", "/api/queries", "/api/access"}
+var auditPaths = []string{"/api/queries", "/api/lookup?name=app.example.internal&peer=100.64.0.9"}
 
 func TestAuditViewsFailClosed(t *testing.T) {
 	const proxyIP = "100.64.0.50"
@@ -27,7 +28,8 @@ func TestAuditViewsFailClosed(t *testing.T) {
 		{"tag proxy", func(h http.Handler, path string) int { return callHeaders(h, proxyIP+":9", path, user).Code }},
 		{"cidr proxy", func(h http.Handler, path string) int { return callLocal(h, "10.0.0.5:9", path, user).Code }},
 	}
-	closed := &Server{Viewers: []string{viewCap, "dns-admins"}, WhoIs: whois, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs}
+	lookup := func(context.Context, LookupRequest) (Lookup, error) { return Lookup{}, nil }
+	closed := &Server{Viewers: []string{viewCap, "dns-admins"}, WhoIs: whois, Lookup: lookup, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs}
 	for _, v := range viewers {
 		h := closed.Handler()
 		if code := v.do(h, "/api/config"); code != http.StatusOK {
@@ -43,7 +45,7 @@ func TestAuditViewsFailClosed(t *testing.T) {
 	open := &Server{
 		Viewers:  []string{viewCap},
 		Auditors: []string{auditCap, "dns-admins"},
-		WhoIs:    whois, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs,
+		WhoIs:    whois, Lookup: lookup, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs,
 	}
 	for _, v := range viewers {
 		h := open.Handler()

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"testing"
 )
@@ -21,6 +22,7 @@ func TestProxyNodeCapabilityIsNotTheUsers(t *testing.T) {
 		Auditors:         []string{auditCap, "dns-auditors"},
 		TrustedProxyTags: []string{"tag:proxy"},
 		WhoIs:            whois,
+		Lookup:           func(context.Context, LookupRequest) (Lookup, error) { return Lookup{}, nil },
 	}
 	h := srv.Handler()
 	user := func(groups string) map[string]string {

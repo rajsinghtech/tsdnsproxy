@@ -4,7 +4,7 @@ Start with three checks. Most problems show up in one of them.
 
 1. Ask the proxy directly from the failing client: `dig @100.64.0.53 nas.example.internal AAAA`. This skips MagicDNS and split DNS.
 2. Turn on debug logs with `-log-level debug` (or `TSDNSPROXY_LOG_LEVEL=debug`). Each query then logs the client identity, the capabilities it holds, and how many grants were parsed. Logs are JSON lines.
-3. Open the status UI (`http://tsdnsproxy/`, `-ui-addr`). The Peers page shows the rules each client got. Lookup, or `/api/lookup?name=nas.example.internal&type=AAAA&peer=100.64.0.7`, shows the rule a client would hit. Add `forward=1` to also run the query.
+3. Open the status UI (`http://tsdnsproxy/`, `-ui-addr`). Lookup on that page, or `/api/lookup?name=nas.example.internal&type=AAAA&peer=100.64.0.7`, shows the rule a client would hit. Add `forward=1` to also run the query.
 
 The examples use the setup from [getting-started.md](getting-started.md): proxy at `100.64.0.53`, client at `100.64.0.7`, zone `example.internal`, site 1 at `10.0.0.0/8`.
 
@@ -50,7 +50,7 @@ Rules come from the capabilities each client holds, so two clients can get diffe
 
 tsdnsproxy reads exactly one capability, named by `-cap-name`. Every other capability is ignored without a warning.
 
-Symptoms: names fall through to the default upstreams, the Peers page shows no rules for the client, and debug logs show:
+Symptoms: names fall through to the default upstreams, Lookup for the client shows no matched rule, and debug logs show:
 
 ```text
 [v] client capabilities: map[example.com/cap/dnsproxy:[...]]

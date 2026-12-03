@@ -254,58 +254,6 @@ func (m *Manager) newBackend(raw string) (Backend, error) {
 	return backend, nil
 }
 
-// BackendStatus is one configured default upstream and its health.
-type BackendStatus struct {
-	Address  string
-	Mode     string
-	Healthy  bool
-	Failures int
-	RetryAt  time.Time
-}
-
-// Status lists the default backends and any upstream currently marked unhealthy.
-func (m *Manager) Status() []BackendStatus {
-	if m == nil {
-		return nil
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	now := time.Now()
-	seen := map[string]bool{}
-	var out []BackendStatus
-	for _, b := range m.defaultBackends {
-		u, ok := b.(*UDPBackend)
-		if !ok || u == nil {
-			continue
-		}
-		st := BackendStatus{Address: u.Address(), Mode: u.DialMode(), Healthy: true}
-		if h, exists := m.unhealthy[b.String()]; exists && now.Before(h.unhealthyUntil) {
-			st.Healthy = false
-			st.Failures = h.failureCount
-			st.RetryAt = h.unhealthyUntil
-		}
-		seen[b.String()] = true
-		out = append(out, st)
-	}
-	for name, h := range m.unhealthy {
-		if seen[name] || h == nil || !now.Before(h.unhealthyUntil) {
-			continue
-		}
-		mode := DialTailnet
-		if strings.HasPrefix(name, "direct://") {
-			mode = DialDirect
-		}
-		out = append(out, BackendStatus{
-			Address:  name,
-			Mode:     string(mode),
-			Healthy:  false,
-			Failures: h.failureCount,
-			RetryAt:  h.unhealthyUntil,
-		})
-	}
-	return out
-}
-
 func (m *Manager) isUnhealthy(backend string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
