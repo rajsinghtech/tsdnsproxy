@@ -53,6 +53,7 @@ type Manager struct {
 	defaultMode     DialMode
 	logf            func(format string, args ...any)
 	recorder        Recorder
+	policy          Policy
 }
 
 // Recorder receives upstream failure counts. It may be nil.
@@ -77,6 +78,7 @@ func NewManager(defaultServers []string, dialers Dialers, logf func(format strin
 		tailnetRoutes: dialers.TailnetRoutes,
 		defaultMode:   dialers.Default,
 		logf:          logf,
+		policy:        Policy{Timeout: DefaultTimeout, Retries: DefaultRetries},
 	}
 	for _, server := range defaultServers {
 		if strings.TrimSpace(server) == "" {
@@ -95,43 +97,103 @@ func NewManager(defaultServers []string, dialers Dialers, logf func(format strin
 	return m, nil
 }
 
-// Query attempts to query backends in order until one succeeds
+// SetPolicy sets the default attempt timeout and retry count.
+// A zero Timeout or negative Retries keeps the current value.
+func (m *Manager) SetPolicy(p Policy) {
+	if m == nil {
+		return
+	}
+	if p.Timeout > 0 {
+		m.policy.Timeout = p.Timeout
+	}
+	if p.Retries >= 0 {
+		m.policy.Retries = p.Retries
+	}
+}
+
+// effectivePolicy merges the policy carried by ctx over the manager defaults.
+func (m *Manager) effectivePolicy(ctx context.Context) Policy {
+	out := Policy{Timeout: DefaultTimeout}
+	if m.policy.Timeout > 0 {
+		out.Timeout = m.policy.Timeout
+	}
+	if m.policy.Retries > 0 {
+		out.Retries = m.policy.Retries
+	}
+	if p, ok := policyFrom(ctx); ok {
+		if p.Timeout > 0 {
+			out.Timeout = p.Timeout
+		}
+		if p.Retries >= 0 {
+			out.Retries = p.Retries
+		}
+	}
+	return out
+}
+
+// Query tries backends in order until one answers.
+// Upstreams in backoff go last instead of being skipped, so a lone failing
+// upstream is still asked. Each attempt is bounded by the policy timeout.
+// When every upstream fails, the list is tried again up to Retries times.
 func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) ([]byte, error) {
 	if len(backends) == 0 {
 		backends = m.defaultBackends
 		m.logf("[v] using default backends: %d available", len(backends))
 	}
+	if len(backends) == 0 {
+		return nil, fmt.Errorf("no backends available")
+	}
+	p := m.effectivePolicy(ctx)
+	order := m.healthOrder(backends)
 
 	var lastErr error
-	for _, backend := range backends {
-		// Check if backend is in unhealthy state
-		if m.isUnhealthy(backend.String()) {
-			m.logf("[v] skipping unhealthy backend: %s", backend.String())
+	failed := make(map[string]bool, len(order))
+	for pass := 0; pass <= p.Retries; pass++ {
+		for _, backend := range order {
+			if err := ctx.Err(); err != nil {
+				if lastErr == nil {
+					lastErr = err
+				}
+				return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
+			}
+			name := backend.String()
+			m.logf("[v] trying backend: %s (pass %d)", name, pass+1)
+			attemptCtx, cancel := context.WithTimeout(ctx, p.Timeout)
+			resp, err := backend.Query(attemptCtx, query)
+			cancel()
+			if err == nil {
+				m.markHealthy(name)
+				m.logf("[v] backend %s succeeded", name)
+				noteUpstream(ctx, name)
+				return resp, nil
+			}
+			m.logf("[v] backend %s failed: %v", name, err)
+			lastErr = err
+			if m.recorder != nil {
+				m.recorder.UpstreamError(name)
+			}
+			if !failed[name] {
+				failed[name] = true
+				m.markUnhealthy(name)
+			}
+		}
+	}
+	return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
+}
+
+// healthOrder returns backends with those in backoff moved to the end.
+func (m *Manager) healthOrder(backends []Backend) []Backend {
+	out := make([]Backend, 0, len(backends))
+	var later []Backend
+	for _, b := range backends {
+		if m.isUnhealthy(b.String()) {
+			m.logf("[v] backend %s is in backoff, trying it last", b.String())
+			later = append(later, b)
 			continue
 		}
-
-		m.logf("[v] trying backend: %s", backend.String())
-		resp, err := backend.Query(ctx, query)
-		if err == nil {
-			// Mark backend as healthy on success
-			m.markHealthy(backend.String())
-			m.logf("[v] backend %s succeeded", backend.String())
-			noteUpstream(ctx, backend.String())
-			return resp, nil
-		}
-
-		m.logf("[v] backend %s failed: %v", backend.String(), err)
-		lastErr = err
-		if m.recorder != nil {
-			m.recorder.UpstreamError(backend.String())
-		}
-		m.markUnhealthy(backend.String())
+		out = append(out, b)
 	}
-
-	if lastErr != nil {
-		return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
-	}
-	return nil, fmt.Errorf("no backends available")
+	return append(out, later...)
 }
 
 // CreateBackends creates backend instances from server addresses.
@@ -354,15 +416,19 @@ func (b *UDPBackend) Query(ctx context.Context, query []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// UDP gets a third of the attempt, and at least 250ms, so a lost
+	// datagram still leaves time for TCP.
 	d := b.dialer()
-	udpBudget := timeout / 3
+	left := timeout
+	if remain, ok := ctx.Deadline(); ok {
+		left = time.Until(remain)
+	}
+	udpBudget := left / 3
 	if udpBudget < 250*time.Millisecond {
 		udpBudget = 250 * time.Millisecond
 	}
-	if remain, ok := ctx.Deadline(); ok {
-		if left := time.Until(remain); left < udpBudget {
-			udpBudget = left
-		}
+	if udpBudget > left {
+		udpBudget = left
 	}
 	if udpBudget < 0 {
 		udpBudget = 0
