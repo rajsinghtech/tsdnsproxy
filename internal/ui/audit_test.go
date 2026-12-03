@@ -27,7 +27,7 @@ func TestAuditViewsFailClosed(t *testing.T) {
 		{"tag proxy", func(h http.Handler, path string) int { return callHeaders(h, proxyIP+":9", path, user).Code }},
 		{"cidr proxy", func(h http.Handler, path string) int { return callLocal(h, "10.0.0.5:9", path, user).Code }},
 	}
-	closed := &Server{Viewers: []string{viewCap}, WhoIs: whois, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs}
+	closed := &Server{Viewers: []string{viewCap, "dns-admins"}, WhoIs: whois, TrustedProxyTags: []string{"tag:proxy"}, TrustedProxyCIDRs: cidrs}
 	for _, v := range viewers {
 		h := closed.Handler()
 		if code := v.do(h, "/api/config"); code != http.StatusOK {

@@ -167,10 +167,10 @@ The pages are Overview, Rules, Peers, Queries, Access, Backends, and Lookup. Ass
 `-ui-viewers` lists who may open the site, and `-ui-auditors` lists who may also open Peers, Queries, and Access, which show user identities and raw grants. Both are comma-separated. An entry that contains `/`, such as `example.com/cap/dns/ui`, is a capability. Any other entry, such as `dns-admins`, is a group name, matched exactly. Any match passes:
 
 - A direct tailnet viewer passes when its node holds a listed capability. WhoIs does not include groups, so a direct viewer cannot pass on a group.
-- A user behind a trusted proxy passes when the forwarded groups include a listed group, or when the proxy node holds a listed capability.
+- A user behind a trusted proxy passes only when the forwarded groups include a listed group. The proxy node's own capabilities never count for the users behind it, so a tag proxy that should admit users needs a group in the list.
 - A trusted-CIDR proxy is not a tailnet node. Its users view when `-ui-viewers` lists no groups, and need a listed group otherwise.
 
-An empty `-ui-viewers` lets any identified viewer open the site. An empty `-ui-auditors` lets nobody open the audit pages.
+Anyone who passes `-ui-auditors` may also open the pages `-ui-viewers` covers. An empty `-ui-viewers` lets any identified viewer open the site. An empty `-ui-auditors` lets nobody open the audit pages.
 
 `-ui-trusted-proxies` lists the proxies whose connections carry the viewer in headers, for example `tag:proxy,10.0.0.0/8`. An entry that starts with `tag:` is a node tag, and any other entry is a CIDR. The headers are `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`, a comma-separated list. A trusted proxy with no user header is rejected, and the proxy node is not a viewer on its own. A connection from a listed CIDR is not passed to WhoIs. Headers from any other connection are ignored, so a client cannot spoof a login or a group.
 
@@ -187,7 +187,7 @@ Lookup explains how a name resolves for a peer address: the peer's node, user, a
 Lookup only explains the viewer's own address unless the viewer passes an audit rule the operator set on purpose:
 
 - a direct tailnet viewer holding a capability in `-ui-auditors`,
-- a user behind a trusted proxy who is in a group in `-ui-auditors`, or whose trusted-tag proxy node holds a capability in it.
+- a user behind a trusted proxy who is in a group in `-ui-auditors`.
 
 Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its connecting address, and any other address is refused with 403. A proxied viewer has no DNS address of its own, so `peer` must be empty. With `-ui-auditors` empty, nobody passes, so an arbitrary tailnet peer cannot read another caller's rules or send upstream queries as that caller.
 

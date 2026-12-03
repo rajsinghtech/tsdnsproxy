@@ -105,8 +105,8 @@ func TestProxyIdentity(t *testing.T) {
 		"Tailscale-User-Login": "auditor@example.com",
 		"X-Tailscale-Groups":   "dns-auditors",
 	})
-	if auditorConfig.Code != http.StatusForbidden {
-		t.Fatalf("audit group opened the site %d", auditorConfig.Code)
+	if auditorConfig.Code != 200 {
+		t.Fatalf("audit group could not open the site %d", auditorConfig.Code)
 	}
 
 	directCap := call(h, directIP+":9", "/api/config")
@@ -271,7 +271,8 @@ func TestAccessListsAreOR(t *testing.T) {
 	}{
 		{"direct viewer with the capability", holder, nil, "/api/config", 200},
 		{"direct viewer without it", plain, nil, "/api/config", 403},
-		{"proxy node holds the capability, user outside the group", capProxy, outsider, "/api/config", 200},
+		{"proxy node holds the capability, user outside the group", capProxy, outsider, "/api/config", 403},
+		{"proxy node holds the capability, user in the group", capProxy, member, "/api/config", 200},
 		{"proxy node without the capability, user in the group", proxy, member, "/api/config", 200},
 		{"proxy node without the capability, user outside the group", proxy, outsider, "/api/config", 403},
 		{"proxy node lacks the audit capability, user outside the audit group", capProxy, member, "/api/queries", 403},
