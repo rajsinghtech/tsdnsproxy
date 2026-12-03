@@ -404,7 +404,7 @@ Subnet routes stay off for a bare address under the default. `RouteAll` is set o
 
 `-service svc:dns` hosts TCP port 53 on the service VIP. UDP 53 stays on the node's own tailnet address (`-listen-addrs tailscale`). Clients of `dns.example.ts.net` must send TCP. The service does not answer UDP. MagicDNS does not always retry a silent VIP over TCP: the OS split path does not, and the `100.100.100.100` forwarder only starts TCP after the UDP attempt fails or waits 2 seconds.
 
-`svc:dns@5353` changes the TCP port. `service:dns` is accepted as `svc:dns`. The node must advertise a tag. Startup fails when `-service` is set and `-advertise-tags` is empty. PROXY protocol v2 is on, so whois still sees the client address.
+`svc:dns@5353` changes the TCP port. `service:dns` is accepted as `svc:dns`. The node must have an ACL tag, from `-advertise-tags`, a tagged auth key, or workload identity. After the node is up, startup fails when a Service is configured (`-service` or `svc:` in `-listen-addrs`) and the node has no tags. PROXY protocol v2 is on, so whois still sees the client address.
 
 Before the process can serve the name, define the Service with endpoint `tcp:53`, let `tag:tsdnsproxy` host it through `autoApprovers.services` (or approve the host in the admin console), and grant clients `dst` `svc:dns` port 53.
 

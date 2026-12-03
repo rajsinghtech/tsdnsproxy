@@ -153,9 +153,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("service: %v", err)
 	}
-	if hostedService.Name != "" && !hasAdvertiseTag(cfg.AdvertiseTags) {
-		log.Fatal("advertise-tags is required to host a Tailscale Service (set -advertise-tags or TSDNSPROXY_ADVERTISE_TAGS)")
-	}
 
 	slog.Info("configuration",
 		"accept_routes", cfg.AcceptRoutes,
@@ -425,6 +422,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("tailnet failed to come up: %v", err)
 	}
+	if err := dns.RequireServiceTags(cfg.ListenAddrs, hostedService, status); err != nil {
+		log.Fatal(err)
+	}
 
 	// Try to get LocalClient again if we didn't have it before
 	if lc == nil {
@@ -683,15 +683,6 @@ func logGrantCap(name string, rulesOnly bool) {
 	if rulesOnly {
 		slog.Info("rules-only: ACL grants under the capability are ignored", "cap_name", name)
 	}
-}
-
-func hasAdvertiseTag(raw string) bool {
-	for _, part := range strings.Split(raw, ",") {
-		if strings.TrimSpace(part) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func logf(debug bool) func(format string, args ...any) {
