@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -103,5 +104,30 @@ func TestHealthRuleErrors(t *testing.T) {
 	want := `{"grant":3,"file":2,"file_error":"rules file /etc/tsdnsproxy/rules.json: bad","grant_error":"grant 0 rule example.internal: bad","grant_error_peers":1}`
 	if got := string(raw["rules"]); got != want {
 		t.Fatalf("rules = %s", got)
+	}
+}
+
+func TestFallbackServesOtherPaths(t *testing.T) {
+	srv := &Server{state: &State{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", srv.health)
+	mux.HandleFunc("/", srv.serveFallback)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("before SetFallback: %d", rr.Code)
+	}
+	srv.SetFallback(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ui " + r.URL.Path))
+	}))
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if rr.Body.String() != "ui /api/config" {
+		t.Fatalf("fallback body %q", rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if !strings.Contains(rr.Body.String(), `"status"`) {
+		t.Fatalf("/health was replaced: %q", rr.Body.String())
 	}
 }

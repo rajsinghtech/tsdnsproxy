@@ -100,16 +100,9 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
 | `-ui-addr` | `TSDNSPROXY_UI_ADDR` | `:80` |
 | `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
-| `-ui-cap` | `TSDNSPROXY_UI_CAP` | empty |
-| `-ui-audit-cap` | `TSDNSPROXY_UI_AUDIT_CAP` | empty |
-| `-ui-local-addr` | `TSDNSPROXY_UI_LOCAL_ADDR` | empty |
-| `-ui-trusted-proxy-cidrs` | `TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS` | empty |
-| `-ui-trusted-proxy-tags` | `TSDNSPROXY_UI_TRUSTED_PROXY_TAGS` | empty |
-| `-ui-user-header` | `TSDNSPROXY_UI_USER_HEADER` | `Tailscale-User-Login` |
-| `-ui-name-header` | `TSDNSPROXY_UI_NAME_HEADER` | `Tailscale-User-Name` |
-| `-ui-groups-header` | `TSDNSPROXY_UI_GROUPS_HEADER` | `X-Tailscale-Groups` |
-| `-ui-groups` | `TSDNSPROXY_UI_GROUPS` | empty |
-| `-ui-audit-groups` | `TSDNSPROXY_UI_AUDIT_GROUPS` | empty |
+| `-ui-viewers` | `TSDNSPROXY_UI_VIEWERS` | empty |
+| `-ui-auditors` | `TSDNSPROXY_UI_AUDITORS` | empty |
+| `-ui-trusted-proxies` | `TSDNSPROXY_UI_TRUSTED_PROXIES` | empty |
 | `-http-addr` | `TSDNSPROXY_HTTP_ADDR` | `:8080` |
 | `-log-level` | `TSDNSPROXY_LOG_LEVEL` | `info` |
 | `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
@@ -171,23 +164,19 @@ A hit that finds less than a tenth of the answer's lifetime left refreshes it in
 
 The pages are Overview, Rules, Peers, Queries, Access, Backends, and Lookup. Assets are embedded. There is no CDN. The JSON endpoints are `/api/config`, `/api/peers`, `/api/queries`, `/api/access`, and `/api/lookup`.
 
-Any identified tailnet peer can open the site. Set `-ui-cap` to a capability name, for example `example.com/cap/dns/ui`, to require that capability on the viewer's node. Peers, Queries, and Access show user identities and raw grants, so they need an audit rule. A direct tailnet viewer needs the capability in `-ui-audit-cap`, for example `example.com/cap/dns/audit`. When `-ui-audit-cap` is empty, no direct viewer can open those pages.
+`-ui-viewers` lists who may open the site, and `-ui-auditors` lists who may also open Peers, Queries, and Access, which show user identities and raw grants. Both are comma-separated. An entry that contains `/`, such as `example.com/cap/dns/ui`, is a capability. Any other entry, such as `dns-admins`, is a group name, matched exactly. Any match passes:
 
-`-ui-trusted-proxy-tags` is a comma-separated list of node tags, for example `tag:proxy`. When the TCP peer has one of those tags, the site reads the viewer from forwarded headers instead of treating the proxy node as the user. The default headers are `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`. The groups header is a comma-separated list. `-ui-user-header`, `-ui-name-header`, and `-ui-groups-header` rename them. A peer that does not have a trusted tag is a direct viewer: the headers are ignored, so a client cannot spoof a login or a group. A trusted proxy with no user header is rejected. The proxy node is not a viewer on its own.
+- A direct tailnet viewer passes when its node holds a listed capability. WhoIs does not include groups, so a direct viewer cannot pass on a group.
+- A user behind a trusted proxy passes when the forwarded groups include a listed group, or when the proxy node holds a listed capability.
+- A trusted-CIDR proxy is not a tailnet node. Its users view when `-ui-viewers` lists no groups, and need a listed group otherwise.
 
-`-ui-groups`, for example `dns-admins,dns-readers`, requires a proxied user to be in one of those groups. `-ui-audit-groups` is the audit rule for proxied users on Peers, Queries, and Access. When it is empty, no proxied user can open those pages. Names match exactly.
+An empty `-ui-viewers` lets any identified viewer open the site. An empty `-ui-auditors` lets nobody open the audit pages.
 
-WhoIs does not include groups, so a direct viewer has none. A direct viewer passes a group check only when that page's capability is configured and the viewer holds it. If a group list is set and the capability for that page is empty, direct viewers are denied. A proxied user who is outside the group is denied even when the proxy node holds the capability. When a capability is also set, the connecting peer must hold it, and a proxied user must still match the group.
+`-ui-trusted-proxies` lists the proxies whose connections carry the viewer in headers, for example `tag:proxy,10.0.0.0/8`. An entry that starts with `tag:` is a node tag, and any other entry is a CIDR. The headers are `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`, a comma-separated list. A trusted proxy with no user header is rejected, and the proxy node is not a viewer on its own. A connection from a listed CIDR is not passed to WhoIs. Headers from any other connection are ignored, so a client cannot spoof a login or a group.
 
-`-ui-local-addr` serves the same site with `net.Listen` on the host, for example `0.0.0.0:8081`. It is off when empty. It is separate from `-ui-addr` and from `-http-addr`. A reverse proxy on the pod network can reach this listener. The process refuses to start when `-ui-local-addr` is set and `-ui-trusted-proxy-cidrs` is empty, because every UI request on that listener would be denied.
+When `-ui-trusted-proxies` lists a CIDR, the site is also served on `-http-addr` next to `/health`, `/ready`, and `/metrics`, so a reverse proxy on the pod network can reach it. On that listener, only connections from a listed CIDR get the site.
 
-`-ui-trusted-proxy-cidrs` is a comma-separated list of prefixes, for example `10.0.0.0/8` or `192.0.2.0/24`. `authorize` checks this list before WhoIs. A connection from one of those prefixes is a proxy: the viewer comes from the configured headers, and WhoIs is not called. A missing user header is rejected. Headers from any other address are ignored.
-
-A request on the local listener from outside those prefixes is denied. It is not passed to WhoIs, so a pod address is never treated as a tailnet peer. On the tailnet listener, an address outside the list still uses WhoIs and the tag rules.
-
-A trusted-CIDR viewer is not a tailnet node, so `-ui-cap` and `-ui-audit-cap` do not apply to that connection. Group lists do. An empty `-ui-groups` allows the forwarded user on the other pages. An empty `-ui-audit-groups` denies Peers, Queries, and Access. Tailnet viewers keep the capability checks.
-
-`GET /healthz` and `HEAD /healthz` return 200 with an empty body on both UI listeners. They do not require a viewer. Use that path for a proxy health check.
+`GET /healthz` and `HEAD /healthz` return 200 with an empty body. They do not require a viewer. Use that path for a proxy health check.
 
 Peers, Queries, and Access show the viewer. A proxied viewer is marked `via proxy`, and the process logs that login.
 
@@ -197,11 +186,10 @@ Lookup explains how a name resolves for a peer address: the peer's node, user, a
 
 Lookup only explains the viewer's own address unless the viewer passes an audit rule the operator set on purpose:
 
-- a direct tailnet viewer holding `-ui-audit-cap`,
-- a user behind a `-ui-trusted-proxy-tags` proxy who is in `-ui-audit-groups`,
-- a user behind a `-ui-trusted-proxy-cidrs` proxy who is in `-ui-audit-groups`.
+- a direct tailnet viewer holding a capability in `-ui-auditors`,
+- a user behind a trusted proxy who is in a group in `-ui-auditors`, or whose trusted-tag proxy node holds a capability in it.
 
-Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its connecting address, and any other address is refused with 403. A proxied viewer has no DNS address of its own, so `peer` must be empty. With `-ui-audit-cap` and `-ui-audit-groups` empty, nobody passes, so an arbitrary tailnet peer cannot read another caller's rules or send upstream queries as that caller.
+Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its connecting address, and any other address is refused with 403. A proxied viewer has no DNS address of its own, so `peer` must be empty. With `-ui-auditors` empty, nobody passes, so an arbitrary tailnet peer cannot read another caller's rules or send upstream queries as that caller.
 
 `-log-queries` writes one JSON line per query at `info`. Without it the line is `debug`. Failures are `warn` either way. With `-log-queries`, or at `-log-level debug`, the line carries `node`, `user`, `tags`, `origin`, `zone`, `source`, `action`, `rewrite`, `translate_id`, `backend` (the configured servers), `cache` (`hit`, `miss`, or `off`), and `upstream` (the server that answered). These lines include user logins, so they are off by default.
 

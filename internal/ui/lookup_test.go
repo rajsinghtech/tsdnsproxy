@@ -88,7 +88,7 @@ func TestLookupViewCapFallbackIsNotAudit(t *testing.T) {
 	// An empty audit capability gives view holders neither Peers nor
 	// another caller's rules.
 	srv, seen := lookupServer(&Server{
-		ViewCap: viewCap,
+		Viewers: []string{viewCap},
 		WhoIs: tailnetWhoIs(map[string]*Caller{
 			"100.64.0.2": {Caps: []string{viewCap}, Login: "alice@example.com"},
 		}),
@@ -107,8 +107,8 @@ func TestLookupViewCapFallbackIsNotAudit(t *testing.T) {
 
 func TestLookupAuditCapExplainsAnyPeer(t *testing.T) {
 	srv, seen := lookupServer(&Server{
-		ViewCap:  viewCap,
-		AuditCap: auditCap,
+		Viewers:  []string{viewCap},
+		Auditors: []string{auditCap},
 		WhoIs: tailnetWhoIs(map[string]*Caller{
 			"100.64.0.2": {Caps: []string{viewCap}, Login: "alice@example.com"},
 			"100.64.0.9": {Caps: []string{viewCap, auditCap}, Login: "admin@example.com"},
@@ -168,9 +168,9 @@ func TestLookupTrustedTagProxy(t *testing.T) {
 
 	var logs []string
 	gated, gatedSeen := lookupServer(&Server{
+		Viewers:          []string{"dns-readers", "dns-auditors"},
+		Auditors:         []string{"dns-auditors"},
 		TrustedProxyTags: []string{"tag:proxy"},
-		ViewGroups:       []string{"dns-readers", "dns-auditors"},
-		AuditGroups:      []string{"dns-auditors"},
 		WhoIs:            tailnetWhoIs(proxy),
 		Logf:             func(format string, args ...any) { logs = append(logs, format) },
 	})
@@ -202,9 +202,9 @@ func TestLookupTrustedCIDR(t *testing.T) {
 	}
 
 	gated, seen := lookupServer(&Server{
+		Viewers:           []string{"dns-readers"},
+		Auditors:          []string{"dns-auditors"},
 		TrustedProxyCIDRs: cidrs,
-		ViewGroups:        []string{"dns-readers"},
-		AuditGroups:       []string{"dns-auditors"},
 	})
 	h := gated.Handler()
 	if res := callLocal(h, "10.0.0.5:9", "/api/lookup?name=a.example.internal&peer=100.64.0.3", alice); res.Code != http.StatusForbidden {
