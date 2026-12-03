@@ -108,12 +108,20 @@ func (b *peerBook) list() []*seenPeer {
 	return out
 }
 
+// peers returns the learned peer book, creating it once. Queries record
+// peers concurrently, so every access goes through here.
+func (s *Server) peers() *peerBook {
+	s.learnOnce.Do(func() {
+		if s.learn == nil {
+			s.learn = newPeerBook()
+		}
+	})
+	return s.learn
+}
+
 func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grants.GrantConfig, origin string, rulesOnly bool) {
 	if s == nil {
 		return
-	}
-	if s.learn == nil {
-		s.learn = newPeerBook()
 	}
 	p := &seenPeer{
 		id:        host,
@@ -152,7 +160,7 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 	} else if s.GrantCache != nil && s.GrantCache.TTL() > 0 {
 		p.expire = time.Now().Add(s.GrantCache.TTL())
 	}
-	s.learn.put(p)
+	s.peers().put(p)
 }
 
 func (s *Server) capName() string {
@@ -183,13 +191,13 @@ func (s *Server) grantExpiry(identity string) (time.Time, bool) {
 }
 
 func (s *Server) learnedPeers() []ui.Peer {
-	if s == nil || s.learn == nil {
+	if s == nil {
 		return nil
 	}
 	file, _ := s.fileRules()
 	now := time.Now()
 	var out []ui.Peer
-	for _, p := range s.learn.list() {
+	for _, p := range s.peers().list() {
 		age := now.Sub(p.seen)
 		if !p.expire.IsZero() {
 			if remain := time.Until(p.expire); remain > 0 && s.GrantCache != nil {

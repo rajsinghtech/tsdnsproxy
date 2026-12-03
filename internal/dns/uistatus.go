@@ -247,10 +247,10 @@ func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode, addr strin
 }
 
 func (s *Server) peerBrief(ip string) *seenPeer {
-	if s == nil || s.learn == nil {
+	if s == nil {
 		return &seenPeer{}
 	}
-	for _, p := range s.learn.list() {
+	for _, p := range s.peers().list() {
 		if p.ip == ip || contains(p.addrs, ip) || p.id == ip {
 			return p
 		}
