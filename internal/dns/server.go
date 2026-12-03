@@ -365,6 +365,32 @@ func parseServiceAddr(token string) (string, bool) {
 	return "", false
 }
 
+// RequireServiceTags returns an error when listenAddrs or hosted name a
+// Tailscale Service and the node has no ACL tags. Only a tagged node can host
+// a Service. The tags can come from -advertise-tags, a tagged auth key, or
+// workload identity, so the check reads the tags the node actually has.
+func RequireServiceTags(listenAddrs string, hosted HostedService, status *ipnstate.Status) error {
+	var names []string
+	if hosted.Name != "" {
+		names = append(names, hosted.Name)
+	}
+	for _, a := range strings.Split(listenAddrs, ",") {
+		if name, ok := parseServiceAddr(strings.TrimSpace(a)); ok {
+			if at := strings.LastIndex(name, "@"); at >= 0 {
+				name = name[:at]
+			}
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if status != nil && status.Self != nil && status.Self.Tags != nil && status.Self.Tags.Len() > 0 {
+		return nil
+	}
+	return fmt.Errorf("hosting %s needs a tagged node, and this node has no ACL tags; set -advertise-tags or log in with a tagged auth key", strings.Join(names, ", "))
+}
+
 // runUDP handles UDP DNS queries
 func (s *Server) runUDP(ctx context.Context, listenAddr string) error {
 	var pc net.PacketConn
