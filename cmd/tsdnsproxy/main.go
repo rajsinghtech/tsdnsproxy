@@ -157,7 +157,6 @@ func main() {
 		"cache_min_ttl", cfg.AnswerMinTTL.String(),
 		"cache_max_ttl", cfg.AnswerMaxTTL.String(),
 		"ui_addr", cfg.UIAddr,
-		"ui_local_addr", cfg.UILocalAddr,
 		"ui_history", cfg.UIHistory,
 	)
 
@@ -430,21 +429,16 @@ func main() {
 	// Up returns once the backend is Running, so the first netmap is in.
 	grantCheck.Fetch = lc.DebugPacketFilterRules
 	go grantCheck.Run(ctx)
-	if cfg.UIAddr != "" || cfg.UILocalAddr != "" {
+	if cfg.UIAddr != "" {
 		statusUI := &ui.Server{
 			Snapshot:          dnsServer.UISnapshot,
 			Peers:             dnsServer.UIPeers,
 			Lookup:            dnsServer.Explain,
 			History:           queryLog,
-			ViewCap:           cfg.UICap,
-			AuditCap:          cfg.UIAuditCap,
-			ViewGroups:        cfg.UIGroups,
-			AuditGroups:       cfg.UIAuditGroups,
+			Viewers:           cfg.UIViewers,
+			Auditors:          cfg.UIAuditors,
 			TrustedProxyTags:  cfg.UITrustedProxyTags,
 			TrustedProxyCIDRs: cfg.UITrustedProxyCIDRs,
-			UserHeader:        cfg.UIUserHeader,
-			NameHeader:        cfg.UINameHeader,
-			GroupsHeader:      cfg.UIGroupsHeader,
 			Logf: func(format string, args ...any) {
 				slog.Info(fmt.Sprintf(format, args...))
 			},
@@ -468,27 +462,18 @@ func main() {
 				return caller, nil
 			},
 		}
-		if cfg.UIAddr != "" {
-			go func() {
-				slog.Info("status ui", "addr", cfg.UIAddr)
-				err := statusUI.Serve(ctx, func() (net.Listener, error) {
-					return s.Listen("tcp", cfg.UIAddr)
-				})
-				if err != nil && ctx.Err() == nil {
-					slog.Error("status ui stopped", "err", err.Error())
-				}
-			}()
-		}
-		if cfg.UILocalAddr != "" {
-			go func() {
-				slog.Info("status ui", "local_addr", cfg.UILocalAddr)
-				err := statusUI.ServeLocal(ctx, func() (net.Listener, error) {
-					return net.Listen("tcp", cfg.UILocalAddr)
-				})
-				if err != nil && ctx.Err() == nil {
-					slog.Error("status ui stopped", "addr", cfg.UILocalAddr, "err", err.Error())
-				}
-			}()
+		go func() {
+			slog.Info("status ui", "addr", cfg.UIAddr)
+			err := statusUI.Serve(ctx, func() (net.Listener, error) {
+				return s.Listen("tcp", cfg.UIAddr)
+			})
+			if err != nil && ctx.Err() == nil {
+				slog.Error("status ui stopped", "err", err.Error())
+			}
+		}()
+		if len(cfg.UITrustedProxyCIDRs) > 0 {
+			slog.Info("status ui", "http_addr", cfg.HTTPAddr, "trusted_proxies", len(cfg.UITrustedProxyCIDRs))
+			httpServer.SetFallback(statusUI.LocalHandler())
 		}
 	}
 

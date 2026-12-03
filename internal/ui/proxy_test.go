@@ -18,15 +18,13 @@ func TestProxyIdentity(t *testing.T) {
 	)
 	var logs []string
 	srv := &Server{
-		ViewCap:          "example.com/cap/dns",
-		AuditCap:         "example.com/cap/dns/audit",
-		ViewGroups:       []string{"dns-admins"},
-		AuditGroups:      []string{"dns-auditors"},
+		Viewers:          []string{"example.com/cap/dns", "dns-admins"},
+		Auditors:         []string{"example.com/cap/dns/audit", "dns-auditors"},
 		TrustedProxyTags: []string{"tag:proxy"},
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			switch ip {
 			case proxyIP:
-				return &Caller{Caps: []string{"example.com/cap/dns", "example.com/cap/dns/audit"}, Tags: []string{"tag:proxy"}, Node: "proxy.example.ts.net"}, nil
+				return &Caller{Tags: []string{"tag:proxy"}, Node: "proxy.example.ts.net"}, nil
 			case directIP:
 				return &Caller{Caps: []string{"example.com/cap/dns", "example.com/cap/dns/audit"}, Login: "alice@example.com", Node: "alice.example.ts.net"}, nil
 			case otherIP:
@@ -140,9 +138,6 @@ func TestTrustedProxyRequiresUserHeader(t *testing.T) {
 	const proxyIP = "192.0.2.10"
 	srv := &Server{
 		TrustedProxyTags: []string{"tag:proxy"},
-		UserHeader:       "X-User",
-		NameHeader:       "X-Name",
-		GroupsHeader:     "X-Groups",
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			switch ip {
 			case proxyIP:
@@ -158,17 +153,19 @@ func TestTrustedProxyRequiresUserHeader(t *testing.T) {
 	if call(h, proxyIP+":9", "/api/config").Code != http.StatusForbidden {
 		t.Fatal("proxy without a user header was allowed")
 	}
+	if callHeaders(h, proxyIP+":9", "/api/config", map[string]string{"X-User": "alice@example.com"}).Code != http.StatusForbidden {
+		t.Fatal("a custom user header was read")
+	}
 	ok := callHeaders(h, proxyIP+":9", "/api/config", map[string]string{
-		"X-User":               "alice@example.com",
-		"X-Name":               "Alice",
-		"X-Groups":             "dns-admins",
-		"Tailscale-User-Login": "mallory@example.com",
+		"Tailscale-User-Login": "alice@example.com",
+		"Tailscale-User-Name":  "Alice",
+		"X-Tailscale-Groups":   "dns-admins",
 	})
-	if ok.Code != 200 || !strings.Contains(ok.Body.String(), `"via_proxy":true`) || !strings.Contains(ok.Body.String(), "alice@example.com") || strings.Contains(ok.Body.String(), "mallory") {
-		t.Fatalf("custom headers %d %s", ok.Code, ok.Body.String())
+	if ok.Code != 200 || !strings.Contains(ok.Body.String(), `"via_proxy":true`) || !strings.Contains(ok.Body.String(), "alice@example.com") {
+		t.Fatalf("proxy headers %d %s", ok.Code, ok.Body.String())
 	}
 	direct := callHeaders(h, "192.0.2.1:9", "/api/config", map[string]string{
-		"X-User": "mallory@example.com",
+		"Tailscale-User-Login": "mallory@example.com",
 	})
 	if direct.Code != 200 || strings.Contains(direct.Body.String(), "mallory") || !strings.Contains(direct.Body.String(), "alice@example.com") {
 		t.Fatalf("direct %d %s", direct.Code, direct.Body.String())
@@ -177,7 +174,7 @@ func TestTrustedProxyRequiresUserHeader(t *testing.T) {
 
 func TestGroupsWithoutProxyDenyDirectViewers(t *testing.T) {
 	srv := &Server{
-		ViewGroups: []string{"dns-admins"},
+		Viewers: []string{"dns-admins"},
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			if ip == "192.0.2.3" {
 				return &Caller{Node: "plain.example.ts.net", Login: "plain@example.com"}, nil
@@ -195,8 +192,8 @@ func TestGroupsWithoutProxyDenyDirectViewers(t *testing.T) {
 
 func TestUnsetProxyFlagsKeepCapChecks(t *testing.T) {
 	srv := &Server{
-		ViewCap:  "example.com/cap/dns",
-		AuditCap: "example.com/cap/dns/audit",
+		Viewers:  []string{"example.com/cap/dns"},
+		Auditors: []string{"example.com/cap/dns/audit"},
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			switch ip {
 			case "192.0.2.1":
@@ -235,4 +232,52 @@ func callHeaders(h http.Handler, remote, path string, headers map[string]string)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestAccessListsAreOR(t *testing.T) {
+	const (
+		capProxy = "192.0.2.10"
+		proxy    = "192.0.2.11"
+		holder   = "192.0.2.1"
+		plain    = "192.0.2.2"
+	)
+	srv := &Server{
+		Viewers:          []string{"example.com/cap/dns", "dns-admins"},
+		Auditors:         []string{"example.com/cap/dns/audit", "dns-auditors"},
+		TrustedProxyTags: []string{"tag:proxy"},
+		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
+			switch ip {
+			case capProxy:
+				return &Caller{Caps: []string{"example.com/cap/dns"}, Tags: []string{"tag:proxy"}, Node: "edge-a"}, nil
+			case proxy:
+				return &Caller{Tags: []string{"tag:proxy"}, Node: "edge-b"}, nil
+			case holder:
+				return &Caller{Caps: []string{"example.com/cap/dns"}, Login: "alice@example.com", Node: "alice"}, nil
+			case plain:
+				return &Caller{Login: "bob@example.com", Node: "bob"}, nil
+			}
+			return nil, errDenied
+		},
+	}
+	h := srv.Handler()
+	outsider := map[string]string{"Tailscale-User-Login": "carol@example.com", "X-Tailscale-Groups": "dns-readers"}
+	member := map[string]string{"Tailscale-User-Login": "carol@example.com", "X-Tailscale-Groups": "dns-admins"}
+	for _, tc := range []struct {
+		name    string
+		remote  string
+		headers map[string]string
+		path    string
+		want    int
+	}{
+		{"direct viewer with the capability", holder, nil, "/api/config", 200},
+		{"direct viewer without it", plain, nil, "/api/config", 403},
+		{"proxy node holds the capability, user outside the group", capProxy, outsider, "/api/config", 200},
+		{"proxy node without the capability, user in the group", proxy, member, "/api/config", 200},
+		{"proxy node without the capability, user outside the group", proxy, outsider, "/api/config", 403},
+		{"proxy node lacks the audit capability, user outside the audit group", capProxy, member, "/api/queries", 403},
+	} {
+		if got := callHeaders(h, tc.remote+":9", tc.path, tc.headers).Code; got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
 }

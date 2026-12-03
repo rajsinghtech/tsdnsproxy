@@ -23,17 +23,11 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.AnswerCacheSize != 4096 || cfg.AnswerMinTTL != 5*time.Second || cfg.AnswerMaxTTL != time.Hour {
 		t.Fatalf("answer cache defaults %+v", cfg)
 	}
-	if cfg.UIAddr != ":80" || cfg.UIHistory != 1000 || cfg.UICap != "" || cfg.UIAuditCap != "" {
+	if cfg.UIAddr != ":80" || cfg.UIHistory != 1000 || cfg.UIViewers != nil || cfg.UIAuditors != nil {
 		t.Fatalf("ui defaults %+v", cfg)
 	}
-	if cfg.UIUserHeader != "Tailscale-User-Login" || cfg.UINameHeader != "Tailscale-User-Name" || cfg.UIGroupsHeader != "X-Tailscale-Groups" {
-		t.Fatalf("header defaults %+v", cfg)
-	}
-	if cfg.UITrustedProxyTags != nil || cfg.UIGroups != nil || cfg.UIAuditGroups != nil {
+	if cfg.UITrustedProxyTags != nil || cfg.UITrustedProxyCIDRs != nil {
 		t.Fatalf("proxy defaults %+v", cfg)
-	}
-	if cfg.UILocalAddr != "" || cfg.UITrustedProxyCIDRs != nil {
-		t.Fatalf("local ui defaults %+v", cfg)
 	}
 	if cfg.MetricsRuleLimit != 100 {
 		t.Fatalf("metrics defaults %+v", cfg)
@@ -112,14 +106,12 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-cache-min-ttl", "2h", "-cache-max-ttl", "1h"},
 		{"-ui-history", "-1"},
 		{"-ui-addr", "not an address"},
-		{"-ui-user-header", ""},
-		{"-ui-user-header", "Bad Header"},
-		{"-ui-groups", "dns admins"},
-		{"-ui-trusted-proxy-tags", "tag proxy"},
-		{"-ui-local-addr", "not an address"},
-		{"-ui-local-addr", "127.0.0.1:8081"},
-		{"-ui-trusted-proxy-cidrs", "not-a-cidr"},
-		{"-ui-trusted-proxy-cidrs", "10.0.0.0/99"},
+		{"-ui-viewers", "dns admins"},
+		{"-ui-auditors", "not a/cap"},
+		{"-ui-trusted-proxies", "tag proxy"},
+		{"-ui-trusted-proxies", "tag:"},
+		{"-ui-trusted-proxies", "proxy-host"},
+		{"-ui-trusted-proxies", "10.0.0.0/99"},
 		{"-metrics-rule-limit", "0"},
 		{"-metrics-caller-window", "1m"},
 		{"-upstream-timeout", "10ms"},
@@ -163,17 +155,15 @@ func TestParseCacheOff(t *testing.T) {
 	}
 }
 
-func TestParseUIProxyFlags(t *testing.T) {
+func TestParseUIAccessFlags(t *testing.T) {
 	cfg, err := parse(nil, func(k string) string {
 		switch k {
-		case "TSDNSPROXY_UI_TRUSTED_PROXY_TAGS":
-			return "tag:proxy, tag:proxy"
-		case "TSDNSPROXY_UI_GROUPS":
-			return "dns-admins, dns-readers"
-		case "TSDNSPROXY_UI_AUDIT_GROUPS":
+		case "TSDNSPROXY_UI_TRUSTED_PROXIES":
+			return "tag:proxy, 192.0.2.0/24, tag:proxy, 10.1.2.3/8, 10.0.0.0/8"
+		case "TSDNSPROXY_UI_VIEWERS":
+			return "example.com/cap/dns-ui, dns-readers"
+		case "TSDNSPROXY_UI_AUDITORS":
 			return "dns-auditors"
-		case "TSDNSPROXY_UI_USER_HEADER":
-			return "X-User"
 		default:
 			return ""
 		}
@@ -181,33 +171,34 @@ func TestParseUIProxyFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(cfg.UITrustedProxyTags, ",") != "tag:proxy" {
-		t.Fatalf("tags %v", cfg.UITrustedProxyTags)
+	if strings.Join(cfg.UITrustedProxyTags, ",") != "tag:proxy" || len(cfg.UITrustedProxyCIDRs) != 2 || cfg.UITrustedProxyCIDRs[1].String() != "10.0.0.0/8" {
+		t.Fatalf("trusted proxies %v %v", cfg.UITrustedProxyTags, cfg.UITrustedProxyCIDRs)
 	}
-	if strings.Join(cfg.UIGroups, ",") != "dns-admins,dns-readers" || strings.Join(cfg.UIAuditGroups, ",") != "dns-auditors" {
-		t.Fatalf("groups %+v", cfg)
+	if strings.Join(cfg.UIViewers, ",") != "example.com/cap/dns-ui,dns-readers" || strings.Join(cfg.UIAuditors, ",") != "dns-auditors" {
+		t.Fatalf("access %+v", cfg)
 	}
-	if cfg.UIUserHeader != "X-User" || cfg.UINameHeader != "Tailscale-User-Name" {
-		t.Fatalf("headers %+v", cfg)
-	}
-	local, err := parse([]string{"-ui-local-addr", "0.0.0.0:8081", "-ui-trusted-proxy-cidrs", "192.0.2.0/24, 10.0.0.0/8, 10.0.0.0/8"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if local.UILocalAddr != "0.0.0.0:8081" || len(local.UITrustedProxyCIDRs) != 2 {
-		t.Fatalf("local %+v", local)
-	}
-	flagged, err := parse([]string{"-ui-groups", "dns-admins", "-ui-trusted-proxy-tags", "tag:edge"}, func(k string) string {
-		if k == "TSDNSPROXY_UI_GROUPS" {
+	flagged, err := parse([]string{"-ui-viewers", "dns-admins"}, func(k string) string {
+		if k == "TSDNSPROXY_UI_VIEWERS" {
 			return "dns-readers"
 		}
 		return ""
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || strings.Join(flagged.UIViewers, ",") != "dns-admins" {
+		t.Fatalf("flag did not override env: %v %+v", err, flagged.UIViewers)
 	}
-	if strings.Join(flagged.UIGroups, ",") != "dns-admins" || strings.Join(flagged.UITrustedProxyTags, ",") != "tag:edge" {
-		t.Fatalf("flags did not override env: %+v", flagged)
+	for _, args := range [][]string{
+		{"-ui-cap", "example.com/cap/dns-ui"},
+		{"-ui-groups", "dns-admins"},
+		{"-ui-audit-cap", "example.com/cap/dns-audit"},
+		{"-ui-audit-groups", "dns-auditors"},
+		{"-ui-trusted-proxy-cidrs", "10.0.0.0/8"},
+		{"-ui-trusted-proxy-tags", "tag:proxy"},
+		{"-ui-user-header", "X-User"},
+		{"-ui-local-addr", "0.0.0.0:8081"},
+	} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted a removed flag", args)
+		}
 	}
 }
 

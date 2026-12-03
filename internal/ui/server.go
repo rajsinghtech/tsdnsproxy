@@ -18,12 +18,13 @@ import (
 var web embed.FS
 
 const (
-	defaultUserHeader   = "Tailscale-User-Login"
-	defaultNameHeader   = "Tailscale-User-Name"
-	defaultGroupsHeader = "X-Tailscale-Groups"
-	maxIdentityLen      = 256
-	maxGroupsHeader     = 2048
-	maxGroups           = 32
+	// Identity headers read from a trusted proxy.
+	userHeader       = "Tailscale-User-Login"
+	nameHeader       = "Tailscale-User-Name"
+	groupsHeaderName = "X-Tailscale-Groups"
+	maxIdentityLen   = 256
+	maxGroupsHeader  = 2048
+	maxGroups        = 32
 )
 
 // Caller is the tailnet node at the TCP remote address.
@@ -45,20 +46,23 @@ type LookupFunc func(ctx context.Context, req LookupRequest) (Lookup, error)
 
 // Server is the tailnet status site.
 type Server struct {
-	Snapshot          func() Snapshot
-	Peers             func() []Peer
-	Lookup            LookupFunc
-	History           *Ring
-	WhoIs             WhoIs
-	ViewCap           string
-	AuditCap          string
-	ViewGroups        []string
-	AuditGroups       []string
+	Snapshot func() Snapshot
+	Peers    func() []Peer
+	Lookup   LookupFunc
+	History  *Ring
+	WhoIs    WhoIs
+	// Viewers may open the site, and Auditors may also see peers, queries,
+	// access, and Lookup for any peer. An entry containing "/" is a
+	// capability and anything else is a group. A direct viewer passes with a
+	// listed capability on its node. A proxied user passes with a listed
+	// group, or when its trusted-tag proxy node holds a listed capability.
+	// A trusted-CIDR proxy has no node: it views when no groups are listed,
+	// and needs a listed group to audit. Empty Viewers allows any identified
+	// viewer. Empty Auditors allows none.
+	Viewers           []string
+	Auditors          []string
 	TrustedProxyTags  []string
 	TrustedProxyCIDRs []netip.Prefix
-	UserHeader        string
-	NameHeader        string
-	GroupsHeader      string
 	// Logf records a proxied viewer. It may be nil.
 	Logf func(format string, args ...any)
 }
@@ -88,30 +92,12 @@ func (s *Server) Handler() http.Handler {
 // Serve listens with listen and serves until ctx is canceled.
 // listen is tsnet.Listen for the real process and net.Listen in tests.
 func (s *Server) Serve(ctx context.Context, listen func() (net.Listener, error)) error {
-	return s.serve(ctx, listen, false)
-}
-
-// ServeLocal serves the same site on a host listener.
-// Connections that are not in TrustedProxyCIDRs are denied and are not
-// identified with WhoIs.
-func (s *Server) ServeLocal(ctx context.Context, listen func() (net.Listener, error)) error {
-	return s.serve(ctx, listen, true)
-}
-
-func (s *Server) serve(ctx context.Context, listen func() (net.Listener, error), local bool) error {
 	ln, err := listen()
 	if err != nil {
 		return err
 	}
-	handler := s.Handler()
-	if local {
-		base := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			base.ServeHTTP(w, r.WithContext(markLocal(r.Context())))
-		})
-	}
 	httpSrv := &http.Server{
-		Handler:           handler,
+		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -128,6 +114,15 @@ func (s *Server) serve(ctx context.Context, listen func() (net.Listener, error),
 		return nil
 	}
 	return err
+}
+
+// LocalHandler is the site for the pod HTTP listener. Only connections from
+// TrustedProxyCIDRs are served, and they are never identified with WhoIs.
+func (s *Server) LocalHandler() http.Handler {
+	base := s.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base.ServeHTTP(w, r.WithContext(markLocal(r.Context())))
+	})
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -164,8 +159,6 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request) {
 	if s.Snapshot != nil {
 		snap = s.Snapshot()
 	}
-	snap.ViewCap = s.ViewCap
-	snap.AuditCap = s.AuditCap
 	snap.Viewer = viewer
 	if s.History != nil {
 		snap.HistoryLimit = s.History.Size()
@@ -394,45 +387,40 @@ func (s *Server) check(r *http.Request, audit, quiet bool) (Viewer, error) {
 	return s.finishAuth(viewer, caller, audit, trusted, logProxy)
 }
 
-// finishAuth applies the view rule, or the audit rule when audit is set.
-// Audit views need an audit rule configured on purpose: AuditCap for a direct
-// tailnet viewer, AuditGroups for a proxied viewer. Without one, nobody gets
-// them; the view rule is never used in its place.
+// finishAuth applies Viewers, or Auditors when audit is set. An empty
+// Auditors list denies everyone; Viewers is never used in its place.
 func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool, logProxy func(Viewer, bool)) (Viewer, error) {
-	if audit && ((proxied && len(s.AuditGroups) == 0) || (!proxied && s.AuditCap == "")) {
+	deny := func(reason string) (Viewer, error) {
 		if proxied {
 			logProxy(viewer, false)
 		}
-		return Viewer{}, errors.New("no audit rule for this viewer")
+		return Viewer{}, errors.New(reason)
 	}
-	capName := s.ViewCap
-	if audit && s.AuditCap != "" {
-		capName = s.AuditCap
-	}
-	if caller != nil && capName != "" && !hasCap(caller.Caps, capName) {
-		if proxied {
-			logProxy(viewer, false)
+	list := s.Viewers
+	if audit {
+		list = s.Auditors
+		if len(list) == 0 {
+			return deny("no audit rule for this viewer")
 		}
-		return Viewer{}, errors.New("missing capability")
 	}
-	groups := s.ViewGroups
-	if audit && len(s.AuditGroups) > 0 {
-		groups = s.AuditGroups
-	}
-	if len(groups) > 0 {
-		if proxied {
-			if !hasAny(viewer.Groups, groups) {
-				logProxy(viewer, false)
-				return Viewer{}, errors.New("missing group")
+	if len(list) > 0 {
+		caps, groups := splitAccess(list)
+		held := ""
+		if caller != nil {
+			held = firstHeld(caller.Caps, caps)
+		}
+		switch {
+		case proxied && hasAny(viewer.Groups, groups):
+		case proxied && caller == nil && !audit && len(groups) == 0:
+			// A trusted-CIDR proxy is not a tailnet node, so capabilities
+			// cannot apply to it. With no groups listed, it may view.
+		case held != "":
+			if !proxied {
+				viewer.GrantedCap = held
 			}
-		} else if capName == "" {
-			// WhoIs has no groups. A direct viewer can pass only when a
-			// capability is configured for this page and they hold it.
-			return Viewer{}, errors.New("direct viewer has no groups")
+		default:
+			return deny("not in the access list")
 		}
-	}
-	if !proxied && caller != nil && capName != "" && hasCap(caller.Caps, capName) {
-		viewer.GrantedCap = capName
 	}
 	if proxied {
 		logProxy(viewer, true)
@@ -440,30 +428,45 @@ func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool, 
 	return viewer, nil
 }
 
+// splitAccess separates capabilities, which contain "/", from group names.
+func splitAccess(list []string) (caps, groups []string) {
+	for _, item := range list {
+		if strings.Contains(item, "/") {
+			caps = append(caps, item)
+		} else {
+			groups = append(groups, item)
+		}
+	}
+	return caps, groups
+}
+
+// firstHeld returns the first entry of want that is in have.
+func firstHeld(have, want []string) string {
+	for _, w := range want {
+		if hasCap(have, w) {
+			return w
+		}
+	}
+	return ""
+}
+
 func (s *Server) forwardedViewer(r *http.Request) (Viewer, error) {
-	login, ok := headerValue(r, s.headerOr(s.UserHeader, defaultUserHeader), maxIdentityLen)
+	login, ok := headerValue(r, userHeader, maxIdentityLen)
 	if !ok {
 		return Viewer{}, errors.New("bad user header")
 	}
 	if login == "" {
 		return Viewer{}, errors.New("missing user header")
 	}
-	name, ok := headerValue(r, s.headerOr(s.NameHeader, defaultNameHeader), maxIdentityLen)
+	name, ok := headerValue(r, nameHeader, maxIdentityLen)
 	if !ok {
 		return Viewer{}, errors.New("bad name header")
 	}
-	groups, ok := groupsHeader(r, s.headerOr(s.GroupsHeader, defaultGroupsHeader))
+	groups, ok := groupsHeader(r, groupsHeaderName)
 	if !ok {
 		return Viewer{}, errors.New("bad groups header")
 	}
 	return Viewer{Login: login, Name: name, Groups: groups, ViaProxy: true}, nil
-}
-
-func (s *Server) headerOr(name, fallback string) string {
-	if strings.TrimSpace(name) != "" {
-		return name
-	}
-	return fallback
 }
 
 func (s *Server) logProxy(v Viewer, allow bool) {

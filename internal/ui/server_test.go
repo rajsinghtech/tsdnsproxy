@@ -15,6 +15,8 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 	ring.Add(Query{Name: "tskey-auth-secret.example.internal", Node: "a.example.ts.net", PeerIP: "100.64.0.2", RCode: "NOERROR"})
 	var forwarded bool
 	srv := &Server{
+		Viewers:  []string{"example.com/cap/dns"},
+		Auditors: []string{"example.com/cap/dns/audit"},
 		Snapshot: func() Snapshot {
 			return Snapshot{
 				Version:   "dev",
@@ -34,9 +36,7 @@ func TestAPIShapeRedactionAndGating(t *testing.T) {
 				Rules: []Rule{{Domain: "example.internal", Source: "grant"}},
 			}}
 		},
-		History:  ring,
-		ViewCap:  "example.com/cap/dns",
-		AuditCap: "example.com/cap/dns/audit",
+		History: ring,
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			switch ip {
 			case "192.0.2.1":
