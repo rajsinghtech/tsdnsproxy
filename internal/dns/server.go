@@ -650,12 +650,16 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	var qerr error
 	var err error
 	var grantCfgs []grants.GrantConfig
+	var match *ruleMatch
 	defer func() {
 		remote := ""
 		if addr != nil {
 			remote = addr.String()
 		}
 		s.recordQuery(via, remote, qname, qtype, rcode, time.Since(start), qerr)
+		if match != nil {
+			s.Metrics.RuleQuery(match.rule, match.kind, rcode)
+		}
 		host := ""
 		if addr != nil {
 			host, _, _ = net.SplitHostPort(addr.String())
@@ -713,6 +717,7 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		s.sendError(pc, addr, &msg, dnsmessage.RCodeFormatError)
 		return
 	}
+	s.Metrics.Caller(sourceAddr(addr))
 	if !s.limiter.allow(addr.String()) {
 		rcode = "REFUSED"
 		s.Metrics.Refused()
@@ -734,6 +739,9 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		s.sendError(pc, addr, &msg, dnsmessage.RCodeServerFailure)
 		return
 	}
+	m := s.matchRule(qname, grantCfgs)
+	match = &m
+	queryCtx = withRuleMatch(queryCtx, m)
 	var hit bool
 	response, hit, err := s.resolveCached(queryCtx, &msg, grantCfgs, sourceAddr(addr))
 	if s.answers == nil {
@@ -1417,7 +1425,7 @@ func (s *Server) resolveToIPv4(ctx context.Context, domain string, dnsServers []
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	responseBytes, err := s.BackendMgr.Query(ctx, backends, queryBytes)
+	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
 	if err != nil {
 		s.Logf("backend query failed for %s: %v", domain, err)
 		return netip.Addr{}, fmt.Errorf("DNS resolution failed: %w", err)
@@ -1493,7 +1501,7 @@ func (s *Server) resolveToIPv6(ctx context.Context, domain string, dnsServers []
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	responseBytes, err := s.BackendMgr.Query(ctx, backends, queryBytes)
+	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
 	if err != nil {
 		s.Logf("backend query failed for %s: %v", domain, err)
 		return netip.Addr{}, fmt.Errorf("DNS resolution failed: %w", err)
@@ -1555,7 +1563,7 @@ func (s *Server) forwardQuery(ctx context.Context, query *dnsmessage.Message, ba
 	}
 
 	// Forward to backends
-	responseBytes, err := s.BackendMgr.Query(ctx, backends, queryBytes)
+	responseBytes, err := s.askUpstream(ctx, backends, queryBytes)
 	if err != nil {
 		return nil, fmt.Errorf("backend query: %w", err)
 	}

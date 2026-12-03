@@ -3,10 +3,12 @@ package metrics
 
 import (
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 )
 
 // Metrics is a private Prometheus registry for one process.
@@ -22,13 +24,55 @@ type Metrics struct {
 	cacheHits    prometheus.Counter
 	cacheMisses  prometheus.Counter
 	cacheEvicts  prometheus.Counter
+
+	rules            *ruleLabels
+	callers          *callerSet
+	ruleHits         *prometheus.CounterVec
+	ruleNXDomain     *prometheus.CounterVec
+	ruleUpstreamErrs *prometheus.CounterVec
+	ruleUpstreamDur  *prometheus.HistogramVec
+}
+
+// Options bounds the per-rule and caller metrics. Zero values use the defaults.
+type Options struct {
+	// RuleLimit is the number of distinct rule keys that get their own
+	// label value. Further keys are labeled RuleOther.
+	RuleLimit int
+	// CallerWindow is how long a client address counts toward tsdnsproxy_callers.
+	CallerWindow time.Duration
 }
 
 // New registers the proxy metrics.
-func New() *Metrics {
+func New(opts Options) *Metrics {
+	if opts.RuleLimit <= 0 {
+		opts.RuleLimit = constants.DefaultMetricsRuleLimit
+	}
+	if opts.CallerWindow <= 0 {
+		opts.CallerWindow = constants.DefaultMetricsCallerWindow
+	}
 	reg := prometheus.NewRegistry()
+	ruleLabelNames := []string{"rule", "kind"}
 	m := &Metrics{
-		reg: reg,
+		reg:     reg,
+		rules:   newRuleLabels(opts.RuleLimit),
+		callers: newCallerSet(opts.CallerWindow, constants.MetricsCallerLimit),
+		ruleHits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_rule_hits_total",
+			Help: "Queries answered under each rule. rule is the configured key, default when nothing matched, or other past the rule limit.",
+		}, ruleLabelNames),
+		ruleNXDomain: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_rule_nxdomain_total",
+			Help: "NXDOMAIN answers under each rule.",
+		}, ruleLabelNames),
+		ruleUpstreamErrs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_rule_upstream_errors_total",
+			Help: "Upstream asks under each rule where every upstream failed.",
+		}, ruleLabelNames),
+		ruleUpstreamDur: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "tsdnsproxy_rule_upstream_duration_seconds",
+			Help:    "Time for one upstream ask under each rule, including failures.",
+			Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+		}, ruleLabelNames),
 		queries: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tsdnsproxy_queries_total",
 			Help: "DNS queries by protocol, type, and result.",
@@ -71,7 +115,12 @@ func New() *Metrics {
 			Help: "DNS answers removed to stay within the cache size.",
 		}),
 	}
-	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts)
+	callers := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "tsdnsproxy_callers",
+		Help: "Distinct client addresses that sent a query within the caller window. Capped at 10000 addresses.",
+	}, func() float64 { return float64(m.callers.count()) })
+	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts,
+		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, callers)
 	return m
 }
 
@@ -208,4 +257,43 @@ func (m *Metrics) CacheEviction(n int) {
 		return
 	}
 	m.cacheEvicts.Add(float64(n))
+}
+
+// RuleQuery records one query answered under rule. kind is the rule type,
+// for example forward or zone. An empty rule means no rule matched.
+func (m *Metrics) RuleQuery(rule, kind, rcode string) {
+	if m == nil {
+		return
+	}
+	rule = m.rules.label(rule)
+	if kind == "" {
+		kind = RuleDefault
+	}
+	m.ruleHits.WithLabelValues(rule, kind).Inc()
+	if rcode == "NXDOMAIN" {
+		m.ruleNXDomain.WithLabelValues(rule, kind).Inc()
+	}
+}
+
+// RuleUpstream records one upstream ask made for rule.
+func (m *Metrics) RuleUpstream(rule, kind string, d time.Duration, failed bool) {
+	if m == nil {
+		return
+	}
+	rule = m.rules.label(rule)
+	if kind == "" {
+		kind = RuleDefault
+	}
+	m.ruleUpstreamDur.WithLabelValues(rule, kind).Observe(d.Seconds())
+	if failed {
+		m.ruleUpstreamErrs.WithLabelValues(rule, kind).Inc()
+	}
+}
+
+// Caller records a query from ip for the distinct caller gauge.
+func (m *Metrics) Caller(ip netip.Addr) {
+	if m == nil {
+		return
+	}
+	m.callers.add(ip)
 }

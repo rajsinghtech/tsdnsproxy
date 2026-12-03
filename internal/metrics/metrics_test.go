@@ -4,13 +4,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestMetricsHandler(t *testing.T) {
-	m := New()
+	m := New(Options{})
 	m.Query("udp", "A", "NOERROR", 5*time.Millisecond)
 	m.UpstreamError("10.0.0.53:53")
 	m.Translation()
@@ -20,6 +21,9 @@ func TestMetricsHandler(t *testing.T) {
 	m.CacheHit()
 	m.CacheMiss()
 	m.CacheEviction(1)
+	m.RuleQuery("example.internal", "forward", "NXDOMAIN")
+	m.RuleUpstream("example.internal", "forward", time.Millisecond, true)
+	m.Caller(netip.MustParseAddr("100.64.0.1"))
 	rr := httptest.NewRecorder()
 	m.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body, _ := io.ReadAll(rr.Body)
@@ -35,6 +39,11 @@ func TestMetricsHandler(t *testing.T) {
 		"tsdnsproxy_cache_hits_total",
 		"tsdnsproxy_cache_misses_total",
 		"tsdnsproxy_cache_evictions_total",
+		`tsdnsproxy_rule_hits_total{kind="forward",rule="example.internal"} 1`,
+		`tsdnsproxy_rule_nxdomain_total{kind="forward",rule="example.internal"} 1`,
+		`tsdnsproxy_rule_upstream_errors_total{kind="forward",rule="example.internal"} 1`,
+		`tsdnsproxy_rule_upstream_duration_seconds_count{kind="forward",rule="example.internal"} 1`,
+		"tsdnsproxy_callers 1",
 		`qtype="A"`,
 	} {
 		if !strings.Contains(text, want) {
@@ -44,7 +53,7 @@ func TestMetricsHandler(t *testing.T) {
 }
 
 func TestGrantMetrics(t *testing.T) {
-	m := New()
+	m := New(Options{})
 	view := GrantView{CapName: "example.com/cap/dns", FileRules: 2}
 	m.WatchGrants(func() GrantView { return view })
 	scrape := func() string {
@@ -85,6 +94,9 @@ func TestNilMetrics(t *testing.T) {
 	m.CacheMiss()
 	m.CacheEviction(1)
 	m.WatchGrants(func() GrantView { return GrantView{} })
+	m.RuleQuery("example.internal", "forward", "NOERROR")
+	m.RuleUpstream("example.internal", "forward", time.Second, false)
+	m.Caller(netip.MustParseAddr("100.64.0.1"))
 	if m.Handler() == nil {
 		t.Fatal("nil handler")
 	}

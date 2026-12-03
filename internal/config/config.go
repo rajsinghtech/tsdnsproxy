@@ -64,6 +64,8 @@ type Config struct {
 	UIAuditGroups       []string
 	UILocalAddr         string
 	UITrustedProxyCIDRs []netip.Prefix
+	MetricsRuleLimit    int
+	MetricsCallerWindow time.Duration
 }
 
 // Parse reads args as flags. Environment variables supply the defaults.
@@ -114,6 +116,8 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	fs.IntVar(&cfg.UIHistory, "ui-history", intEnv(getenv, "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.StringVar(&cfg.UICap, "ui-cap", getenv("TSDNSPROXY_UI_CAP"), "capability required to open the UI; empty allows any identified tailnet peer")
 	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability required to see peers, queries, and access; empty uses the UI rule")
+	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", intEnv(getenv, "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
+	fs.DurationVar(&cfg.MetricsCallerWindow, "metrics-caller-window", durationEnv(getenv, "TSDNSPROXY_METRICS_CALLER_WINDOW", constants.DefaultMetricsCallerWindow), "window for the distinct caller gauge")
 	var proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
 	fs.StringVar(&cfg.UILocalAddr, "ui-local-addr", getenv("TSDNSPROXY_UI_LOCAL_ADDR"), "optional pod address for the status UI, for example 0.0.0.0:8081")
 	fs.StringVar(&proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
@@ -187,6 +191,12 @@ func (c Config) Validate() error {
 	}
 	if c.AnswerMinTTL > c.AnswerMaxTTL {
 		return fmt.Errorf("cache-min-ttl must not exceed cache-max-ttl")
+	}
+	if c.MetricsRuleLimit < 1 {
+		return fmt.Errorf("metrics-rule-limit must be at least 1")
+	}
+	if c.MetricsCallerWindow <= 0 {
+		return fmt.Errorf("metrics-caller-window must be positive")
 	}
 	if c.UIHistory < 0 {
 		return fmt.Errorf("ui-history must be zero or positive")

@@ -118,6 +118,8 @@ Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
 | `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
 | `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `0` (off) |
 | `-rate-burst` | `TSDNSPROXY_RATE_BURST` | `50` |
+| `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
+| `-metrics-caller-window` | `TSDNSPROXY_METRICS_CALLER_WINDOW` | `5m` |
 
 `-state kube:secret-name` stores node state in that Kubernetes Secret. `arn:` selects AWS SSM.
 
@@ -349,7 +351,30 @@ Before the process can serve the name, define the Service with endpoint `tcp:53`
 
 - `/health`: 200 while the process should keep running, including during startup. 503 while stopping or after the DNS server fails. JSON includes `status`, `ready`, `listeners`, and tailnet state. `cap` has the capability `name`, `checked` (false until the first packet filter read), and `granted`. `rules` has `grant`, the distinct rules in grants that reach the node, and `file`, the rules in the rules file.
 - `/ready`: 200 only when a DNS listener is bound and the tailnet backend is `Running`. Otherwise 503 and the body `not ready`.
-- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions. Gauges: `tsdnsproxy_cap_info{cap_name}` is always 1, `tsdnsproxy_cap_granted` is 1 when a grant for the capability reaches the node (0 until the first check), and `tsdnsproxy_rules{source="grant"|"file"}` counts loaded rules.
+- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions. Gauges: `tsdnsproxy_cap_info{cap_name}` is always 1, `tsdnsproxy_cap_granted` is 1 when a grant for the capability reaches the node (0 until the first check), and `tsdnsproxy_rules{source="grant"|"file"}` counts loaded rules. Per-rule metrics and the caller gauge are below.
+
+### Per-rule metrics
+
+Each client query that reaches rule matching is counted under the rule that answered it. Queries rejected earlier (parse errors, rate limit, grant lookup failure) are not.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `tsdnsproxy_rule_hits_total` | counter | Queries answered under the rule, any rcode, including cache hits. |
+| `tsdnsproxy_rule_nxdomain_total` | counter | NXDOMAIN answers under the rule. |
+| `tsdnsproxy_rule_upstream_errors_total` | counter | Upstream asks where every upstream failed. |
+| `tsdnsproxy_rule_upstream_duration_seconds` | histogram | Time for one upstream ask, including failures. |
+| `tsdnsproxy_callers` | gauge | Distinct client addresses that sent a query within `-metrics-caller-window`. |
+
+The per-rule metrics have two labels:
+
+- `rule`: the configured key that matched, for example `example.internal` or `*.apps.example.internal`. `default` means no rule matched and the default upstreams answered. `other` collects every rule key after the first `-metrics-rule-limit` distinct keys.
+- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, or `default`.
+
+Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
+
+One upstream ask is one call to the rule's upstream list, which tries each server in turn. A zone query can make up to three asks (A, then the original type, then the fallback). Cache hits and static answers make none. Status UI lookups are not counted.
+
+`tsdnsproxy_callers` holds at most 10000 addresses. When it is full and none have expired, new addresses are not counted, so the value is a lower bound. Use `tsdnsproxy_queries_total` for volume. Callers are client IPs, not identities.
 
 Query logs use the fields `proto`, `remote`, `name`, `type`, `rcode`, `duration`, and `err` when there is an error. Success is `debug`. `SERVFAIL` and `REFUSED` are `warn`.
 
