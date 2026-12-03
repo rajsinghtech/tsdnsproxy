@@ -82,12 +82,50 @@ func TestRuleKind(t *testing.T) {
 	}{
 		{grants.DNSGrant{}, "forward"},
 		{grants.DNSGrant{Rewrite: "example.com"}, "rewrite"},
-		{grants.DNSGrant{TranslateID: pint(1)}, "authoritative"},
+		{grants.DNSGrant{TranslateID: pint(1)}, "4via6"},
+		{grants.DNSGrant{TranslateID: pint(0)}, "authoritative"},
+		{grants.DNSGrant{TranslateID: pint(0), Rewrite: "example.com"}, "authoritative"},
 		{grants.DNSGrant{TranslateID: pint(-1)}, "forward"},
+		{grants.DNSGrant{TranslateID: pint(-1), Rewrite: "example.com"}, "rewrite"},
+		{grants.DNSGrant{Static: &grants.StaticConfig{}}, "static"},
+		{grants.DNSGrant{IPNames: &grants.IPNamesConfig{}}, "ipnames"},
 		{grants.DNSGrant{Zone: &grants.ZoneConfig{}}, "zone"},
 	} {
 		if got := ruleKind(tc.g); got != tc.want {
 			t.Errorf("ruleKind(%+v) = %q, want %q", tc.g, got, tc.want)
+		}
+	}
+}
+
+func TestRuleKindAgreesAcrossReports(t *testing.T) {
+	rules, err := grants.ParseRules([]byte(`{
+	  "fwd.example.internal": {"dns": ["10.0.0.1:53"]},
+	  "rw.example.ts.net": {"dns": ["10.0.0.1:53"], "rewrite": "example.internal"},
+	  "site.example.internal": {"dns": ["10.0.0.1:53"], "translateid": 7},
+	  "plain.example.internal": {"dns": ["10.0.0.1:53"], "translateid": 0},
+	  "zone.example.com": {"dns": ["10.0.0.1:53"], "translateid": 7, "zone": {}},
+	  "app.example.internal": {"static": {"a": ["192.0.2.10"]}},
+	  "ip.example": {"ipnames": {"siteid": 1}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgs := []grants.GrantConfig{rules}
+	s := &Server{GrantParser: grants.NewParser()}
+	for name, want := range map[string]string{
+		"a.fwd.example.internal.":   "forward",
+		"a.rw.example.ts.net.":      "rewrite",
+		"a.site.example.internal.":  "4via6",
+		"a.plain.example.internal.": "authoritative",
+		"a.zone.example.com.":       "zone",
+		"app.example.internal.":     "static",
+		"10-0-0-1.ip.example.":      "ipnames",
+	} {
+		if got := s.matchRule(name, cfgs).kind; got != want {
+			t.Errorf("%s: metrics kind %q, want %q", name, got, want)
+		}
+		if _, action, _, _, _, _ := describeMatch(s.GrantParser, cfgs, name); action != want {
+			t.Errorf("%s: query log action %q, want %q", name, action, want)
 		}
 	}
 }

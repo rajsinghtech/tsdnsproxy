@@ -41,21 +41,37 @@ func (s *Server) matchRule(qname string, cfgs []grants.GrantConfig) ruleMatch {
 	return ruleMatch{rule: domain, kind: ruleKind(grant)}
 }
 
-// ruleKind follows the dispatch order in processQuery.
+// Rule kinds. processQuery dispatches on them, and metrics, the query log,
+// and Lookup report them.
+const (
+	kindStatic        = "static"
+	kindIPNames       = "ipnames"
+	kindZone          = "zone"
+	kindVia6          = "4via6"
+	kindAuthoritative = "authoritative"
+	kindRewrite       = "rewrite"
+	kindForward       = "forward"
+)
+
+// ruleKind classifies a matched rule. A translateid from 1 through
+// MaxTranslateID is 4via6, and 0 is authoritative.
 func ruleKind(g grants.DNSGrant) string {
 	switch {
 	case g.Static != nil:
-		return "static"
+		return kindStatic
 	case g.IPNames != nil:
-		return "ipnames"
+		return kindIPNames
 	case g.Zone != nil:
-		return "zone"
+		return kindZone
 	case g.Authoritative():
-		return "authoritative"
+		if id, _ := g.ExplicitTranslateID(); id > 0 {
+			return kindVia6
+		}
+		return kindAuthoritative
 	case g.Rewrite != "":
-		return "rewrite"
+		return kindRewrite
 	default:
-		return "forward"
+		return kindForward
 	}
 }
 
