@@ -76,16 +76,10 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | --- | --- | --- |
 | `-auth-key` | `TS_AUTHKEY` | required unless `-client-id` is set |
 | `-client-id` | `TS_CLIENT_ID` | empty |
-| `-id-token` | `TS_ID_TOKEN` | empty |
 | `-id-token-file` | `TSDNSPROXY_ID_TOKEN_FILE` | empty |
-| `-spiffe-agent` | `TSDNSPROXY_SPIFFE_AGENT` | empty |
-| `-spiffe-agent-ca` | `TSDNSPROXY_SPIFFE_AGENT_CA` | `/etc/agent-ca/ca.crt` |
-| `-spiffe-agent-token` | `TSDNSPROXY_SPIFFE_AGENT_TOKEN` | `/var/run/secrets/tokens/agent-token` |
-| `-id-token-audience` | `TSDNSPROXY_ID_TOKEN_AUDIENCE` | empty, which requests `api.tailscale.com/<client id>` |
 | `-hostname` | `TSDNSPROXY_HOSTNAME` | `tsdnsproxy` |
 | `-state-dir` | `TSDNSPROXY_STATE_DIR` | `/var/lib/tsdnsproxy` |
 | `-state` | `TSDNSPROXY_STATE` | empty |
-| `-control-url` | `TS_CONTROLURL` | empty |
 | `-advertise-tags` | `TSDNSPROXY_ADVERTISE_TAGS` | empty |
 | `-listen-addrs` | `TSDNSPROXY_LISTEN_ADDRS` | `tailscale` |
 | `-override-dns` | `TSDNSPROXY_OVERRIDE_DNS` | host resolvers |
@@ -93,13 +87,8 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-rules-file` | `TSDNSPROXY_RULES_FILE` | empty |
 | `-grants` | `TSDNSPROXY_GRANTS` | `true` |
 | `-unmatched` | `TSDNSPROXY_UNMATCHED` | `forward` |
-| `-peer-cache-ttl` | `TSDNSPROXY_PEER_CACHE_TTL` | `5m` |
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
-| `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
-| `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
-| `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
 | `-ui-addr` | `TSDNSPROXY_UI_ADDR` | `:80` |
-| `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
 | `-ui-viewers` | `TSDNSPROXY_UI_VIEWERS` | empty |
 | `-ui-auditors` | `TSDNSPROXY_UI_AUDITORS` | empty |
 | `-ui-trusted-proxies` | `TSDNSPROXY_UI_TRUSTED_PROXIES` | empty |
@@ -108,11 +97,7 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
 | `-upstream-timeout` | `TSDNSPROXY_UPSTREAM_TIMEOUT` | `2s` |
 | `-upstream-retries` | `TSDNSPROXY_UPSTREAM_RETRIES` | `1` |
-| `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
-| `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
-| `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `0` (off) |
-| `-rate-burst` | `TSDNSPROXY_RATE_BURST` | `50` |
-| `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
+
 
 `-state kube:secret-name` stores node state in that Kubernetes Secret. `arn:` selects AWS SSM.
 
@@ -125,6 +110,30 @@ Listen addresses other than wildcard and loopback are bound with tsnet.
 See `CHANGELOG.md` for renamed flags.
 
 `-peer-cache-ttl` is the whois and grant cache. The answer cache uses the flags below.
+
+
+### Advanced flags
+
+`-help` lists the flags above. `-help-all` also lists these.
+
+| Flag | Environment | Default |
+| --- | --- | --- |
+| `-id-token` | `TS_ID_TOKEN` | empty |
+| `-spiffe-agent` | `TSDNSPROXY_SPIFFE_AGENT` | empty |
+| `-spiffe-agent-ca` | `TSDNSPROXY_SPIFFE_AGENT_CA` | `/etc/agent-ca/ca.crt` |
+| `-spiffe-agent-token` | `TSDNSPROXY_SPIFFE_AGENT_TOKEN` | `/var/run/secrets/tokens/agent-token` |
+| `-id-token-audience` | `TSDNSPROXY_ID_TOKEN_AUDIENCE` | empty, which requests `api.tailscale.com/<client id>` |
+| `-control-url` | `TS_CONTROLURL` | empty |
+| `-peer-cache-ttl` | `TSDNSPROXY_PEER_CACHE_TTL` | `5m` |
+| `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
+| `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
+| `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
+| `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
+| `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
+| `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
+| `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `0` (off) |
+| `-rate-burst` | `TSDNSPROXY_RATE_BURST` | `50` |
+| `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
 
 ## Workload identity federation
 
