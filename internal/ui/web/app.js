@@ -1,6 +1,6 @@
 const titles = {
   overview: ["Overview", "Version, listeners, caches, and the current rules."],
-  rules: ["Rules", "Effective rules from the rules file, one row per domain."],
+  rules: ["Rules", "Effective rules from ACL grants and the rules file, one row per domain."],
   peers: ["Peers", "Identities learned from whois. A capability can hide this view."],
   queries: ["Queries", "Recent questions. Filter by peer, user, domain, or rcode."],
   access: ["Access", "Who is asking, and which names are refused."],
@@ -8,7 +8,9 @@ const titles = {
   lookup: ["Lookup", "Show the rule for a name and peer. Upstream is contacted only when you ask."]
 };
 
-const state = { tab: "overview", peer: "" };
+// peer is the peer shown on the Peers tab. queryPeer is the Peer filter on
+// the Queries tab: a node name or address, never the internal peer id.
+const state = { tab: "overview", peer: "", queryPeer: "" };
 
 function $(sel, root) { return (root || document).querySelector(sel); }
 function el(tag, text, cls) {
@@ -35,6 +37,13 @@ function fmtTime(v) {
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleString();
+}
+// fmtClock shows the time of day, with the full date and time on hover.
+function fmtClock(v) {
+  const full = fmtTime(v);
+  const span = el("span", full ? new Date(v).toLocaleTimeString() : "");
+  if (full) span.title = full;
+  return span;
 }
 function dur(sec) {
   sec = Number(sec) || 0;
@@ -210,16 +219,23 @@ async function renderPeers() {
     return [btn, p.user || "", join(p.tags), el("span", join(p.ips), "mono"), dur(p.cache_age_sec), fmtTime(p.cache_expire)];
   });
   panel.appendChild(table(["Node", "User", "Tags", "Addresses", "Cache age", "Expires"], rows));
-  if (state.peer) {
-    panel.appendChild(el("div", null, "detail"));
-    panel.lastChild.id = "peer-detail";
-    await renderPeerDetail(state.peer);
+  if (state.peer) await renderPeerDetail(state.peer);
+}
+
+// peerDetailBox returns the detail box under the Peers table, adding it on
+// first use.
+function peerDetailBox() {
+  let box = $("#peer-detail");
+  if (!box) {
+    box = el("div", null, "detail");
+    box.id = "peer-detail";
+    $("#peers").appendChild(box);
   }
+  return box;
 }
 
 async function renderPeerDetail(id) {
-  const box = $("#peer-detail");
-  if (!box) return;
+  const box = peerDetailBox();
   const data = await getJSON("/api/peers?id=" + encodeURIComponent(id));
   clear(box);
   const p = data.peer;
@@ -237,9 +253,9 @@ async function renderPeerDetail(id) {
   const qbtn = el("button", "Show this peer's queries", "link");
   qbtn.type = "button";
   qbtn.addEventListener("click", () => {
-    state.peer = p.node || (p.ips && p.ips[0]) || "";
+    state.queryPeer = p.node || (p.ips && p.ips[0]) || "";
     const input = $("#q-peer");
-    if (input) input.value = state.peer;
+    if (input) input.value = state.queryPeer;
     show("queries");
   });
   box.appendChild(qbtn);
@@ -250,7 +266,7 @@ async function renderQueries() {
   if (!panel.dataset.ready) {
     panel.dataset.ready = "1";
     const filters = el("div", null, "filters");
-    filters.appendChild(labeled("Peer", "q-peer", state.peer || ""));
+    filters.appendChild(labeled("Peer", "q-peer", state.queryPeer));
     filters.appendChild(labeled("User", "q-user", ""));
     filters.appendChild(labeled("Domain", "q-domain", ""));
     filters.appendChild(labeled("Rcode", "q-rcode", ""));
@@ -258,6 +274,7 @@ async function renderQueries() {
     panel.appendChild(el("div", null, "query-table"));
   }
   const peer = $("#q-peer").value;
+  state.queryPeer = peer;
   const user = $("#q-user").value;
   const domain = $("#q-domain").value;
   const rcode = $("#q-rcode").value;
@@ -272,7 +289,7 @@ async function renderQueries() {
   clear(box);
   if (!data.enabled) box.appendChild(el("p", "The query log is off. Set -ui-history above 0 to keep one.", "muted"));
   const rows = (data.queries || []).map((q) => [
-    fmtTime(q.time),
+    fmtClock(q.time),
     el("span", q.node || q.peer_ip, "mono"),
     q.user || "",
     el("span", q.name, "mono"),
