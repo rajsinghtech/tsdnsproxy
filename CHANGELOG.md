@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A `service` field on a domain rule, such as `"app.example.com": {"service": "svc:app"}`, answers A and AAAA with that Tailscale Service's VIP addresses from the netmap, and follows the VIP when the netmap changes. `addrs` are fallback addresses for when the service isn't in the netmap. With neither, the query goes to the default upstreams. `ttl` defaults to `30`. The key matches only its own name and can't be combined with other answer fields. Service rules are labeled `kind="service"` in metrics, the query log, and Lookup.
+
 ## 1.2.1 - 2026-12-03
 
 ### Breaking

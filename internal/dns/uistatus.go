@@ -43,6 +43,8 @@ func (s *Server) UISnapshot() ui.Snapshot {
 	if s.Rules != nil {
 		snap.RulesUpdated = s.Rules.Updated()
 	}
+	s.describeServices(snap.Rules)
+	snap.ServiceVIPs = s.serviceVIPViews(snap.Rules)
 	s.boundMu.Lock()
 	services := append([]serviceConfig(nil), s.services...)
 	s.boundMu.Unlock()
@@ -252,6 +254,8 @@ func describeMatch(parser *grants.Parser, cfgs []grants.GrantConfig, qname strin
 	action = ruleKind(grant)
 	if len(grant.DNS) > 0 {
 		backend = strings.Join(grant.DNS, ", ")
+	} else if action == kindService {
+		backend = grant.Service
 	} else if action != kindIPNames && action != kindStatic {
 		backend = "default"
 	}
