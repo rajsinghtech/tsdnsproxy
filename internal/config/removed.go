@@ -37,9 +37,9 @@ var removedSettings = []removedSetting{
 	{"ui-audit-groups", "use -ui-auditors", "TSDNSPROXY_UI_AUDIT_GROUPS", "use TSDNSPROXY_UI_AUDITORS"},
 	{"ui-trusted-proxy-cidrs", "use -ui-trusted-proxies", "TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS", "use TSDNSPROXY_UI_TRUSTED_PROXIES"},
 	{"ui-trusted-proxy-tags", "use -ui-trusted-proxies", "TSDNSPROXY_UI_TRUSTED_PROXY_TAGS", "use TSDNSPROXY_UI_TRUSTED_PROXIES"},
-	{"ui-user-header", "Tailscale-User-Login is always read", "TSDNSPROXY_UI_USER_HEADER", "Tailscale-User-Login is always read"},
-	{"ui-name-header", "Tailscale-User-Name is always read", "TSDNSPROXY_UI_NAME_HEADER", "Tailscale-User-Name is always read"},
-	{"ui-groups-header", "X-Tailscale-Groups is always read", "TSDNSPROXY_UI_GROUPS_HEADER", "X-Tailscale-Groups is always read"},
+	{"ui-user-header", "use -ui-proxy-login-header", "TSDNSPROXY_UI_USER_HEADER", "use TSDNSPROXY_UI_PROXY_LOGIN_HEADER"},
+	{"ui-name-header", "use -ui-proxy-name-header", "TSDNSPROXY_UI_NAME_HEADER", "use TSDNSPROXY_UI_PROXY_NAME_HEADER"},
+	{"ui-groups-header", "use -ui-proxy-groups-header", "TSDNSPROXY_UI_GROUPS_HEADER", "use TSDNSPROXY_UI_PROXY_GROUPS_HEADER"},
 	{"ui-local-addr", "use a CIDR in -ui-trusted-proxies, which serves the UI on -http-addr", "TSDNSPROXY_UI_LOCAL_ADDR", "use a CIDR in TSDNSPROXY_UI_TRUSTED_PROXIES, which serves the UI on TSDNSPROXY_HTTP_ADDR"},
 	{"", "", "TSDNSPROXY_IMAGE", "unset it"},
 }

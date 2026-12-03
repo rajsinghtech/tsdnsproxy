@@ -201,6 +201,57 @@ func TestParseUIAccessFlags(t *testing.T) {
 	}
 }
 
+func TestParseProxyHeaders(t *testing.T) {
+	headers := func(c Config) string {
+		return c.UIProxyLoginHeader + "," + c.UIProxyNameHeader + "," + c.UIProxyGroupsHeader
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"defaults", nil, nil, "Tailscale-User-Login,Tailscale-User-Name,X-Tailscale-Groups"},
+		{"caddy preset", []string{"-ui-proxy-headers", "caddy"}, nil, "X-Tailscale-Login,X-Tailscale-Name,X-Tailscale-Groups"},
+		{"caddy preset from env", nil, map[string]string{"TSDNSPROXY_UI_PROXY_HEADERS": "Caddy"}, "X-Tailscale-Login,X-Tailscale-Name,X-Tailscale-Groups"},
+		{"custom names", []string{"-ui-proxy-login-header", "X-Auth-User", "-ui-proxy-name-header", "X-Auth-Name", "-ui-proxy-groups-header", "X-Auth-Groups"}, nil, "X-Auth-User,X-Auth-Name,X-Auth-Groups"},
+		{"flag overrides preset", []string{"-ui-proxy-headers", "caddy", "-ui-proxy-login-header", "X-Tailscale-User"}, nil, "X-Tailscale-User,X-Tailscale-Name,X-Tailscale-Groups"},
+		{"env overrides preset", []string{"-ui-proxy-headers", "caddy"}, map[string]string{"TSDNSPROXY_UI_PROXY_LOGIN_HEADER": "X-Tailscale-User"}, "X-Tailscale-User,X-Tailscale-Name,X-Tailscale-Groups"},
+		{"flag overrides env", []string{"-ui-proxy-login-header", "X-Auth-User"}, map[string]string{"TSDNSPROXY_UI_PROXY_LOGIN_HEADER": "X-Tailscale-User"}, "X-Auth-User,Tailscale-User-Name,X-Tailscale-Groups"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parse(tc.args, func(k string) string { return tc.env[k] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := headers(cfg); got != tc.want {
+				t.Fatalf("headers %q, want %q", got, tc.want)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"-ui-proxy-headers", "nginx"},
+		{"-ui-proxy-headers", ""},
+		{"-ui-proxy-login-header", "X Auth User"},
+		{"-ui-proxy-groups-header", "X-Groups:"},
+	} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted a bad header setting", args)
+		}
+	}
+	if _, err := parse(nil, func(k string) string {
+		if k == "TSDNSPROXY_UI_PROXY_HEADERS" {
+			return "nginx"
+		}
+		return ""
+	}); err == nil {
+		t.Error("unknown preset in the environment was accepted")
+	}
+	if _, err := parse([]string{"-ui-name-header", "X-Name"}, nil); err == nil || !strings.Contains(err.Error(), "-ui-proxy-name-header") {
+		t.Errorf("removed -ui-name-header: %v", err)
+	}
+}
+
 func TestParseLogLevel(t *testing.T) {
 	if _, err := ParseLogLevel("warn"); err != nil {
 		t.Fatal(err)

@@ -310,7 +310,11 @@ Access:
 
 - `-ui-viewers`: who can open it. An entry with a `/` is a capability, anything else is a group. Any match lets you in. Empty means anyone the proxy can identify.
 - `-ui-auditors`: same format. Empty means nobody. An auditor can always open the page.
-- `-ui-trusted-proxies`: tags or CIDRs of reverse proxies, like `tag:proxy` or `10.0.0.0/8`. Requests from them are read from the `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups` headers. Headers from anyone else are ignored. A proxy in a CIDR reaches the page on `-http-addr`.
+- `-ui-trusted-proxies`: tags or CIDRs of reverse proxies, like `tag:proxy` or `10.0.0.0/8`. Requests from them are read from the identity headers below. Headers from anyone else are ignored. A proxy in a CIDR reaches the page on `-http-addr`.
+- `-ui-proxy-headers`: which header names a trusted proxy sends. `tailscale` (the default) reads `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`. `caddy` reads `X-Tailscale-Login`, `X-Tailscale-Name`, and `X-Tailscale-Groups`. Any other value stops startup.
+- `-ui-proxy-login-header`, `-ui-proxy-name-header`, `-ui-proxy-groups-header`: set one name and keep the rest of the preset. For example `-ui-proxy-headers caddy -ui-proxy-login-header X-Tailscale-User`.
+
+The login header is required. A trusted proxy request without it, or with it empty, is denied. Only the configured names are read, so the proxy must overwrite or strip any copy of those headers a client sends. Otherwise a client can pick its own login and groups.
 
 A device that connects directly gets in with a capability its node holds. It has no groups, so give direct viewers a capability.
 
@@ -402,6 +406,7 @@ Shown in `-help`:
 | `-ui-viewers` | `TSDNSPROXY_UI_VIEWERS` | empty |
 | `-ui-auditors` | `TSDNSPROXY_UI_AUDITORS` | empty |
 | `-ui-trusted-proxies` | `TSDNSPROXY_UI_TRUSTED_PROXIES` | empty |
+| `-ui-proxy-headers` | `TSDNSPROXY_UI_PROXY_HEADERS` | `tailscale` |
 | `-log-level` | `TSDNSPROXY_LOG_LEVEL` | `info` |
 | `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
 
@@ -434,6 +439,9 @@ Shown only in `-help-all`:
 | `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
 | `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
 | `-ui-history` | `TSDNSPROXY_UI_HISTORY` | `1000` |
+| `-ui-proxy-login-header` | `TSDNSPROXY_UI_PROXY_LOGIN_HEADER` | empty, which uses `-ui-proxy-headers` |
+| `-ui-proxy-name-header` | `TSDNSPROXY_UI_PROXY_NAME_HEADER` | empty, which uses `-ui-proxy-headers` |
+| `-ui-proxy-groups-header` | `TSDNSPROXY_UI_PROXY_GROUPS_HEADER` | empty, which uses `-ui-proxy-headers` |
 | `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
 
 ## Development
