@@ -219,3 +219,11 @@ func mustPack(t *testing.T, msg *dnsmessage.Message) []byte {
 	}
 	return raw
 }
+
+// messageTruncated reports the TC bit. A short buffer is treated as truncated.
+func messageTruncated(raw []byte) bool {
+	if len(raw) < dnsHeaderSize {
+		return true
+	}
+	return raw[2]&0x02 != 0
+}

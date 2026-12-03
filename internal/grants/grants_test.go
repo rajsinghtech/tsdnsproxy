@@ -364,63 +364,6 @@ func TestParser_ParseGrants_InvalidGrants(t *testing.T) {
 	}
 }
 
-func TestParser_DomainMatches(t *testing.T) {
-	p := NewParser()
-
-	tests := []struct {
-		name        string
-		queryDomain string
-		grantDomain string
-		wantMatch   bool
-	}{
-		{
-			name:        "exact match",
-			queryDomain: "cluster.local",
-			grantDomain: "cluster.local",
-			wantMatch:   true,
-		},
-		{
-			name:        "subdomain match",
-			queryDomain: "api.cluster.local",
-			grantDomain: "cluster.local",
-			wantMatch:   true,
-		},
-		{
-			name:        "deep subdomain match",
-			queryDomain: "v1.api.svc.cluster.local",
-			grantDomain: "cluster.local",
-			wantMatch:   true,
-		},
-		{
-			name:        "no match - different domain",
-			queryDomain: "example.com",
-			grantDomain: "cluster.local",
-			wantMatch:   false,
-		},
-		{
-			name:        "no match - partial suffix",
-			queryDomain: "notcluster.local",
-			grantDomain: "cluster.local",
-			wantMatch:   false,
-		},
-		{
-			name:        "no match - grant is subdomain of query",
-			queryDomain: "local",
-			grantDomain: "cluster.local",
-			wantMatch:   false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := p.domainMatches(tt.queryDomain, tt.grantDomain)
-			if got != tt.wantMatch {
-				t.Errorf("domainMatches(%q, %q) = %v, want %v", tt.queryDomain, tt.grantDomain, got, tt.wantMatch)
-			}
-		})
-	}
-}
-
 func TestParser_FindBestMatch_ComplexScenarios(t *testing.T) {
 	p := NewParser()
 

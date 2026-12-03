@@ -170,19 +170,6 @@ func (s *Server) currentClient() LocalClient {
 	return s.LocalClient
 }
 
-// Run starts both UDP and TCP DNS servers on the default Tailscale address
-func (s *Server) Run(ctx context.Context) error {
-	lc := s.currentClient()
-	if lc == nil {
-		return fmt.Errorf("get status: no local client")
-	}
-	status, err := lc.Status(ctx)
-	if err != nil {
-		return fmt.Errorf("get status: %w", err)
-	}
-	return s.RunWithAddrs(ctx, "tailscale", status)
-}
-
 // RunWithAddrs starts DNS servers on specified addresses. In addition to
 // regular TCP/UDP listeners, addresses with a "svc:" or "service:" prefix
 // are hosted as named Tailscale Services via ListenService (TCP-only).

@@ -192,12 +192,6 @@ func (c *answerCache) clock() time.Time {
 	return time.Now()
 }
 
-// lookup is resolve without a context. The boolean is true for a cached answer.
-func (c *answerCache) lookup(q *dnsmessage.Message, key answerKey, load func() ([]byte, error)) ([]byte, bool, error) {
-	raw, res, err := c.resolve(context.Background(), q, key, func(context.Context) ([]byte, error) { return load() })
-	return raw, res != cacheMiss, err
-}
-
 // resolve returns the response for q. Concurrent callers for one key share one load.
 // A panicking load releases the waiters and panics again.
 //
