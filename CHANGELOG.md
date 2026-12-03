@@ -36,6 +36,7 @@
 - An unknown field in a grant, for example `translate_id`, is logged as `ignoring unknown field in grant rule` instead of being ignored silently. In `-rules-file` it is an error, so a misspelled field stops startup or keeps the previous rules on reload: `rule example.internal: unknown field "dnss"`.
 - `dns` or `rewrite` on a CIDR key, which do nothing there, are logged as a warning.
 - `-listen-addrs tailscale` binds every tailnet address of the node, IPv4 and IPv6. It bound only the first one, so a query to the IPv6 tailnet address got no answer. A bare IPv6 address in `-listen-addrs`, such as `fd7a:115c:a1e0::5`, now gets port 53 instead of being used without a port.
+- Hosting a Tailscale Service checks the tags the node actually has after it comes up, instead of requiring `-advertise-tags`. A node tagged by its auth key or by workload identity can now host `-service` without `-advertise-tags`, and a `svc:` entry in `-listen-addrs` on an untagged node fails at startup with a clear message instead of failing in the listener.
 
 ## 1.2.0 - 2026-10-20
 
