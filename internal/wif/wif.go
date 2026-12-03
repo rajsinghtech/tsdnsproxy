@@ -29,8 +29,8 @@ type Source struct {
 	Token string
 	File  string
 
-	// Agent is a SPIFFE Workload API address served over TLS, such as an
-	// identity-server agent. The caller authenticates with the bearer token in
+	// Agent is a SPIFFE Workload API address served over TLS, such as a
+	// SPIFFE agent. The caller authenticates with the bearer token in
 	// AgentToken (a projected ServiceAccount token) and trusts AgentCA.
 	Agent      string
 	AgentCA    string
