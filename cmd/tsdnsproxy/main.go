@@ -17,6 +17,7 @@ import (
 
 	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/cache"
+	"github.com/rajsinghtech/tsdnsproxy/internal/capcheck"
 	"github.com/rajsinghtech/tsdnsproxy/internal/config"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/dns"
@@ -202,11 +203,25 @@ func main() {
 		rules = loaded
 		logLoadedRules(rules)
 	}
+	logGrantCap(grantParser.CapName(), cfg.RulesOnly)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ready := &health.State{}
+	grantCheck := &capcheck.Checker{
+		Parser:    grantParser,
+		Rules:     rules,
+		RulesOnly: cfg.RulesOnly,
+		Logger:    slog.Default(),
+	}
+	ready := &health.State{Grants: func() health.GrantStatus {
+		st := grantCheck.Status()
+		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
+	}}
 	proxyMetrics := metrics.New()
+	proxyMetrics.WatchGrants(func() metrics.GrantView {
+		st := grantCheck.Status()
+		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules}
+	})
 	httpServer := health.Start(ctx, cfg.HTTPAddr, ready, proxyMetrics.Handler())
 
 	sigCh := make(chan os.Signal, 1)
@@ -421,6 +436,9 @@ func main() {
 	}
 	dnsServer.SetLocalClient(lc)
 	routes.SetClient(lc)
+	// Up returns once the backend is Running, so the first netmap is in.
+	grantCheck.Fetch = lc.DebugPacketFilterRules
+	go grantCheck.Run(ctx)
 	if cfg.UIAddr != "" || cfg.UILocalAddr != "" {
 		statusUI := &ui.Server{
 			Snapshot:          dnsServer.UISnapshot,
@@ -650,6 +668,13 @@ func logLoadedRules(rules *grants.RulesFile) {
 	log.Printf("loaded %d rules from %s", len(names), rules.Path())
 	for _, name := range names {
 		log.Printf("  - rule for %s", name)
+	}
+}
+
+func logGrantCap(name string, rulesOnly bool) {
+	slog.Info("grant capability", "cap_name", name, "default", name == grants.DefaultCapName, "rules_only", rulesOnly)
+	if rulesOnly {
+		slog.Info("rules-only: ACL grants under the capability are ignored", "cap_name", name)
 	}
 }
 

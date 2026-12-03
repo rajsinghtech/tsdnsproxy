@@ -189,6 +189,8 @@ Lookup shows the matching rule for a name, type, and peer address. It does not q
 
 Grants are read from one capability. The default name is `rajsingh.info/cap/tsdnsproxy`. Set `-cap-name` to a domain and path such as `example.com/cap/dns` to read a different key. An `http://` or `https://` prefix is accepted. Other capability names are ignored.
 
+The capability name is logged at startup as `grant capability`. After the tailnet is up, the node reads its own packet filter once a minute. When no grant for the capability reaches the node, it logs a `warn` on the first check and repeats it at most every 15 minutes while that stays true. A grant only reaches the node when its `dst` covers it, so a typo in the capability name or a `dst` that misses the node looks the same. `-rules-only` turns the warning off. `/health` and `/metrics` show the result.
+
 A rules file is one JSON or HuJSON object with the same shape as a single grant value. HuJSON allows comments and trailing commas. It applies to every client.
 
 ```bash
@@ -345,9 +347,9 @@ Before the process can serve the name, define the Service with endpoint `tcp:53`
 
 `-http-addr` serves:
 
-- `/health`: 200 while the process should keep running, including during startup. 503 while stopping or after the DNS server fails. JSON includes `status`, `ready`, `listeners`, and tailnet state.
+- `/health`: 200 while the process should keep running, including during startup. 503 while stopping or after the DNS server fails. JSON includes `status`, `ready`, `listeners`, and tailnet state. `cap` has the capability `name`, `checked` (false until the first packet filter read), and `granted`. `rules` has `grant`, the distinct rules in grants that reach the node, and `file`, the rules in the rules file.
 - `/ready`: 200 only when a DNS listener is bound and the tailnet backend is `Running`. Otherwise 503 and the body `not ready`.
-- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions.
+- `/metrics`: Prometheus text. Counters cover queries, latency, upstream errors, translations, in-flight work, refusals, drops, and answer-cache hits, misses, and evictions. Gauges: `tsdnsproxy_cap_info{cap_name}` is always 1, `tsdnsproxy_cap_granted` is 1 when a grant for the capability reaches the node (0 until the first check), and `tsdnsproxy_rules{source="grant"|"file"}` counts loaded rules.
 
 Query logs use the fields `proto`, `remote`, `name`, `type`, `rcode`, `duration`, and `err` when there is an error. Success is `debug`. `SERVFAIL` and `REFUSED` are `warn`.
 

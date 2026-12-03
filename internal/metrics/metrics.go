@@ -75,6 +75,54 @@ func New() *Metrics {
 	return m
 }
 
+// GrantView is the grant capability and rule counts read at scrape time.
+type GrantView struct {
+	CapName    string
+	Granted    bool
+	GrantRules int
+	FileRules  int
+}
+
+var (
+	capInfoDesc = prometheus.NewDesc("tsdnsproxy_cap_info",
+		"Capability read from ACL grants. The value is always 1.", []string{"cap_name"}, nil)
+	capGrantedDesc = prometheus.NewDesc("tsdnsproxy_cap_granted",
+		"1 when an ACL grant for the capability reaches this node, otherwise 0. It is 0 until the first check.", nil, nil)
+	rulesDesc = prometheus.NewDesc("tsdnsproxy_rules",
+		"Loaded DNS rules by source: grant (ACL grants reaching this node) or file (rules file).", []string{"source"}, nil)
+)
+
+type grantCollector struct {
+	view func() GrantView
+}
+
+func (c grantCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- capInfoDesc
+	ch <- capGrantedDesc
+	ch <- rulesDesc
+}
+
+func (c grantCollector) Collect(ch chan<- prometheus.Metric) {
+	v := c.view()
+	granted := 0.0
+	if v.Granted {
+		granted = 1
+	}
+	ch <- prometheus.MustNewConstMetric(capInfoDesc, prometheus.GaugeValue, 1, v.CapName)
+	ch <- prometheus.MustNewConstMetric(capGrantedDesc, prometheus.GaugeValue, granted)
+	ch <- prometheus.MustNewConstMetric(rulesDesc, prometheus.GaugeValue, float64(v.GrantRules), "grant")
+	ch <- prometheus.MustNewConstMetric(rulesDesc, prometheus.GaugeValue, float64(v.FileRules), "file")
+}
+
+// WatchGrants registers the cap and rules gauges. view is called on each
+// scrape. Call it at most once.
+func (m *Metrics) WatchGrants(view func() GrantView) {
+	if m == nil || view == nil {
+		return
+	}
+	m.reg.MustRegister(grantCollector{view: view})
+}
+
 // Handler serves the registry in Prometheus text format.
 func (m *Metrics) Handler() http.Handler {
 	if m == nil {
