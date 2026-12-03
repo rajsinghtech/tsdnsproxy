@@ -278,9 +278,11 @@ func (s *Server) parseListenAddresses(listenAddrsStr string, status *ipnstate.St
 
 		switch a {
 		case "tailscale":
-			// Use the first tailscale IP
+			// Every tailnet address of the node, IPv4 and IPv6.
 			if status.Self != nil && len(status.Self.TailscaleIPs) > 0 {
-				addrs = append(addrs, fmt.Sprintf("%s:53", status.Self.TailscaleIPs[0]))
+				for _, ip := range status.Self.TailscaleIPs {
+					addrs = append(addrs, net.JoinHostPort(ip.String(), "53"))
+				}
 			} else {
 				s.Logf("warning: tailscale address requested but no Tailscale IPs available, using :53")
 				addrs = append(addrs, ":53")
@@ -292,9 +294,9 @@ func (s *Server) parseListenAddresses(listenAddrsStr string, status *ipnstate.St
 		case "[::]:53", "[::]", "ipv6":
 			addrs = append(addrs, "[::]:53")
 		default:
-			// Custom address - validate it has a port
-			if !strings.Contains(a, ":") {
-				a += ":53"
+			// A custom address without a port gets 53. IPv6 may be bare or bracketed.
+			if _, _, err := net.SplitHostPort(a); err != nil {
+				a = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(a, "["), "]"), "53")
 			}
 			addrs = append(addrs, a)
 		}
