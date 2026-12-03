@@ -1,8 +1,8 @@
 # 4via6 guide
 
-4via6 lets several sites reuse the same IPv4 range. A subnet router advertises an IPv6 route that embeds a site id and the IPv4 range, and clients reach `10.1.2.3` at site 1 through an IPv6 address. tsdnsproxy hands out those IPv6 addresses in DNS answers.
+4via6 lets several sites use the same IPv4 range. The subnet router at each site advertises an IPv6 route with the site id built in, and devices reach `10.1.2.3` at site 1 through an IPv6 address. tsdnsproxy puts those IPv6 addresses in DNS answers.
 
-The examples on this page were computed with the address math in the `tailscale.com` version pinned in `go.mod`. `internal/dns/docs_examples_test.go` checks them.
+The examples here are checked by the tests, so they match the code.
 
 ## Address layout
 
@@ -63,7 +63,7 @@ Common mix-ups:
 
 tsdnsproxy does not read the routes a subnet router advertises. It translates any IPv4 answer that the rule permits. Keep `allowips` equal to, or inside, the IPv4 range behind the advertised route.
 
-Which answers get translated (`siteIfPermitted` and `cidr.Policy.Permits`):
+Which answers get translated:
 
 - `denyips` always wins.
 - A non-empty `allowips` translates only addresses inside it.
@@ -91,7 +91,7 @@ For an authoritative rule (`translateid` 1 through 65535), an address that is no
 
 So `web.example.internal` at `192.0.2.10` still works for IPv4 clients, and returns nothing for AAAA.
 
-Other things that differ from plain forwarding in authoritative mode (`handleAuthoritative4via6`):
+How a translating rule differs from plain forwarding:
 
 - The proxy asks the upstream for A, even for an AAAA query. The upstream's own AAAA records are ignored.
 - Every A record is used. `10.1.2.3` and `10.1.2.4` for one name give two AAAA records.
@@ -122,7 +122,7 @@ A CIDR key picks a different site for addresses inside it. The longest matching 
 | `172.16.5.5` | `fd7a:115c:a1e0:b1a:0:3:ac10:505` (site 3, even though the domain `allowips` does not cover it) |
 | `10.9.0.1` | `fd7a:115c:a1e0:b1a:0:1:a09:1` (site 1, from the domain rule) |
 
-A CIDR key is only consulted when the matching domain rule translates: `translateid` 1 through 65535, or a `zone` rule. With `translateid` omitted, negative, or `0`, CIDR keys have no effect. A CIDR key alone, with no domain rule for the name, does nothing (`translationTarget` needs a domain rule).
+A CIDR key is only consulted when the matching domain rule translates: `translateid` 1 through 65535, or a `zone` rule. With `translateid` omitted, negative, or `0`, CIDR keys have no effect. A CIDR key alone, with no domain rule for the name, does nothing.
 
 ## A-only and AAAA-only clients
 

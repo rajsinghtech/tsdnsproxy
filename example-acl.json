@@ -1,5 +1,4 @@
-// Example ACL. Set -cap-name (or TSDNSPROXY_CAP_NAME) to example.com/cap/dns
-// so these grants match. The program default is a different name.
+// Example ACL. It uses the default capability name, so no -cap-name is needed.
 {
   "tagOwners": {
     "tag:tsdnsproxy": ["autogroup:admin"]
@@ -19,7 +18,7 @@
       "src": ["alice@example.com"],
       "dst": ["tag:tsdnsproxy"],
       "app": {
-        "example.com/cap/dns": [
+        "rajsingh.info/cap/tsdnsproxy": [
           {
             "example.internal": {
               "dns": ["10.0.0.53:53", "10.0.0.54:53"],

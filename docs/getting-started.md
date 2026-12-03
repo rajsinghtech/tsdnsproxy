@@ -1,25 +1,24 @@
 # Getting started
 
-This walkthrough takes a new tailnet to a working split DNS zone served by tsdnsproxy. At the end, `nas.example.internal` resolves on tailnet clients to a 4via6 address for site 1.
+This takes a tailnet from nothing to a working private zone with 4via6. At the end, `nas.home.example.com` resolves on your devices to a 4via6 address for site 1.
 
-The example setup:
+The setup:
 
 | Thing | Value |
 | --- | --- |
 | Tailnet | `example.ts.net` |
-| Private zone | `example.internal` |
+| Private zone | `home.example.com` |
 | Site LAN | `10.0.0.0/8`, site id `1` |
-| Resolver on the LAN | `10.0.0.53` |
-| A host on the LAN | `nas.example.internal` at `10.1.2.3` |
-| Subnet router on the LAN | tagged `tag:router` |
-| Proxy node | hostname `tsdnsproxy`, tagged `tag:tsdnsproxy`, tailnet address `100.64.0.53` |
-| Client | any member device, for example `100.64.0.7` |
+| LAN resolver | `10.0.0.53` |
+| A host on the LAN | `nas.home.example.com` at `10.1.2.3` |
+| Subnet router | tagged `tag:router` |
+| Proxy | hostname `tsdnsproxy`, tagged `tag:tsdnsproxy`, tailnet IP `100.64.0.53` |
 
-See [4via6.md](4via6.md) for how the address math works, and [troubleshooting.md](troubleshooting.md) when a step does not give the expected result.
+If you don't need 4via6 (your sites don't overlap), skip `translateid`, `allowips`, and the via route. Everything else is the same.
 
-## 1. Tailnet policy
+## 1. Policy
 
-Add this to the tailnet policy file. Each grant is explained below.
+Add this to your tailnet policy:
 
 ```jsonc
 {
@@ -34,33 +33,33 @@ Add this to the tailnet policy file. Each grant is explained below.
     }
   },
   "grants": [
-    // 1. Clients may send DNS to the proxy on port 53.
+    // Devices can send DNS to the proxy.
     {
       "src": ["autogroup:member"],
       "dst": ["tag:tsdnsproxy"],
       "ip": ["udp:53", "tcp:53"]
     },
-    // 2. The proxy may reach the LAN resolver.
+    // The proxy can reach the LAN resolver.
     {
       "src": ["tag:tsdnsproxy"],
       "dst": ["10.0.0.53/32"],
       "ip": ["udp:53", "tcp:53"]
     },
-    // 3. Clients may reach site 1 through its 4via6 route.
+    // Devices can reach site 1 through its 4via6 route.
     {
       "src": ["autogroup:member"],
       "dst": ["fd7a:115c:a1e0:b1a:0:1:a00:0/104"],
       "ip": ["*"]
     },
-    // 4. The DNS capability. tsdnsproxy reads it from each client.
+    // The DNS rules. The proxy reads these for each device that asks.
     {
       "src": ["autogroup:member"],
       "dst": ["tag:tsdnsproxy"],
       "app": {
-        "example.com/cap/dns": [
+        "rajsingh.info/cap/tsdnsproxy": [
           {
-            "example.internal": {
-              "dns": ["tailnet://10.0.0.53:53"],
+            "home.example.com": {
+              "dns": ["tailnet://10.0.0.53"],
               "translateid": 1,
               "allowips": ["10.0.0.0/8"]
             }
@@ -72,17 +71,16 @@ Add this to the tailnet policy file. Each grant is explained below.
 }
 ```
 
-Notes:
+A few things that trip people up:
 
-- Grant 4 must have the proxy node as `dst`. tsdnsproxy looks up the client with whois and reads the capabilities the client holds toward the proxy node.
-- The key `example.com/cap/dns` must equal `-cap-name` exactly. The program default is a different name (see the `-cap-name` row in the [README](../README.md#configuration)), so set the flag in step 3.
-- `tailnet://` makes the proxy accept subnet routes before it dials `10.0.0.53`. A bare `10.0.0.53:53` does not. See [Dialing](../README.md#dialing).
-- `translateid: 1` makes the proxy answer itself: AAAA queries get the site 1 address, and A queries for translated names get no answer.
-- `allowips` should match the range the subnet router advertises for this site. See [4via6.md](4via6.md#match-allowips-to-the-advertised-route).
+- The DNS rules grant must have the proxy as `dst`. That's how the proxy sees them.
+- `rajsingh.info/cap/tsdnsproxy` is the default capability name. If you use your own, start the proxy with the same `-cap-name`.
+- `tailnet://` tells the proxy to use subnet routes to reach `10.0.0.53`. A bare address doesn't.
+- `allowips` should match what the subnet router advertises for the site.
 
 ## 2. Subnet router
 
-On the subnet router at the site, advertise the resolver as a plain route and the site as a 4via6 route:
+On the site's subnet router, advertise the resolver and the site's 4via6 route:
 
 ```bash
 tailscale debug via 1 10.0.0.0/8
@@ -91,73 +89,66 @@ tailscale debug via 1 10.0.0.0/8
 tailscale set --advertise-routes=10.0.0.53/32,fd7a:115c:a1e0:b1a:0:1:a00:0/104
 ```
 
-The router needs IP forwarding like any subnet router. The `autoApprovers` block above approves both routes for `tag:router`. Without it, approve them in the admin console.
+The `autoApprovers` block approves both. Without it, approve them in the admin console.
 
-If several sites reuse `10.0.0.53`, a plain IPv4 route cannot reach all of them. Run one proxy inside each site and use `direct://10.0.0.53:53` there instead.
+If several sites all use `10.0.0.53` for their resolver, one IPv4 route can't reach them all. Run a proxy inside each site and use `direct://10.0.0.53` there.
 
 ## 3. Run the proxy
 
-Create a tagged auth key for `tag:tsdnsproxy`, then start the proxy with the matching capability name:
+Make a tagged auth key for `tag:tsdnsproxy`, then:
 
 ```bash
 tsdnsproxy \
   -auth-key tskey-auth-REPLACE-ME \
-  -hostname tsdnsproxy \
-  -advertise-tags tag:tsdnsproxy \
-  -cap-name example.com/cap/dns
+  -advertise-tags tag:tsdnsproxy
 ```
 
-The same settings work as environment variables (`TS_AUTHKEY`, `TSDNSPROXY_HOSTNAME`, `TSDNSPROXY_ADVERTISE_TAGS`, `TSDNSPROXY_CAP_NAME`) in the Docker and Kubernetes setups from the README.
+Docker and Kubernetes take the same settings as env vars (`TS_AUTHKEY`, `TSDNSPROXY_ADVERTISE_TAGS`). See the [README](../README.md#quick-start).
 
-Logs are JSON lines on stderr. Check the startup log:
+Check the startup log (JSON on stderr) for:
 
-- `"msg":"configuration"` with `"cap_name":"example.com/cap/dns"`
-- `"msg":"starting DNS server"` with `"listen":"tailscale"`
+- `"msg":"configuration"` with `"cap_name":"rajsingh.info/cap/tsdnsproxy"`
+- `"msg":"starting DNS server"`
 
-`/ready` on `-http-addr` (default `:8080`) returns 200 once the node is `Running` and a listener is bound.
-
-`-listen-addrs tailscale` binds port 53 on each of the node's tailnet addresses, the IPv4 `100.x` one and the IPv6 one. Find it with `tailscale status` on any node, or in the admin console. This guide uses `100.64.0.53`.
+`/ready` on port 8080 returns 200 once it's up. Find the proxy's tailnet IP with `tailscale status`. This guide uses `100.64.0.53`.
 
 ## 4. Split DNS
 
-In the admin console DNS settings, add a custom nameserver:
+In the admin console DNS page, add a custom nameserver:
 
 - Nameserver: `100.64.0.53`
-- Restrict to domain: `example.internal`
+- Restrict to domain: `home.example.com`
 
-Clients now send `*.example.internal` to the proxy. `tailscale dns status` on a client lists the route.
+`tailscale dns status` on a device should now list it.
 
-When the nameserver is a tailnet address, MagicDNS may send the query to the proxy as DNS-over-HTTPS over PeerAPI instead of port 53. tsdnsproxy answers both the same way. The query log shows `proto=peerapi` for those.
+## 5. Test
 
-## 5. Verify
-
-Ask the proxy directly from a client. This uses port 53 and grant 1.
+Ask the proxy directly:
 
 ```console
-$ dig @100.64.0.53 nas.example.internal AAAA +short
+$ dig @100.64.0.53 nas.home.example.com AAAA +short
 fd7a:115c:a1e0:b1a:0:1:a01:203
 
-$ dig @100.64.0.53 nas.example.internal A
+$ dig @100.64.0.53 nas.home.example.com A
 ;; ->>HEADER<<- opcode: QUERY, status: NOERROR, ...
 ;; ANSWER: 0
 ```
 
-An empty A answer is expected for a translated name. See [4via6.md](4via6.md#a-only-and-aaaa-only-clients).
+The empty A answer is expected. A translated name only has an AAAA record.
 
-Then go through MagicDNS, which uses the split DNS route:
+Then through MagicDNS:
 
 ```bash
-tailscale dns query nas.example.internal AAAA
-dig nas.example.internal AAAA +short
-ping -6 nas.example.internal
+tailscale dns query nas.home.example.com AAAA
+ping -6 nas.home.example.com
 ```
 
-If `dig @100.64.0.53` works but the name does not reach the host, DNS is done and the problem is routing. See [Route approved but name still fails](troubleshooting.md#route-approved-but-name-still-fails).
+If `dig @100.64.0.53` works but ping doesn't, DNS is done and it's a routing problem. See [troubleshooting](troubleshooting.md#dns-works-but-the-host-is-unreachable).
 
-The status UI on `http://tsdnsproxy/` (`-ui-addr`, default `:80`) shows the loaded rules. Its Lookup page, or `/api/lookup?name=nas.example.internal&type=AAAA`, shows the rule your own address would hit without sending anything upstream. Recent queries and Lookup for another client's address need an audit rule: start the proxy with `-ui-auditors example.com/cap/dns/audit` and grant that capability to the admin's node.
+The status page at `http://tsdnsproxy/` shows the loaded rules, your own device under Peers, and "Test a name" shows which rule your device hits. To see every device, its raw grants, and recent queries, start the proxy with `-ui-auditors example.com/cap/dns-audit` and grant that capability to your admin device.
 
-## Next steps
+## Next
 
-- Add more zones or sites: one key per zone, one `translateid` per site, or CIDR keys. See [Grants and rules](../README.md#grants-and-rules).
-- Serve a zone whose parent is public: [Zone forwarding](../README.md#zone-forwarding).
-- Answer dashed names such as `10-1-2-3.site.example` without an upstream: [Encoded names](../README.md#encoded-names).
+- More sites: one key per zone, one `translateid` per site, or CIDR keys. See [4via6.md](4via6.md).
+- A zone with both public and private names: [Zone forwarding](../README.md#zone-forwarding).
+- Names like `10-1-2-3.site.example.com` with no upstream: [Encoded names](../README.md#encoded-names).

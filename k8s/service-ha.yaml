@@ -141,8 +141,9 @@ spec:
           value: ":8080"
         - name: TSDNSPROXY_STATE_DIR
           value: /tmp/tsdnsproxy
+        # The default. Change it if your ACL grants use another name.
         - name: TSDNSPROXY_CAP_NAME
-          value: example.com/cap/dns
+          value: rajsingh.info/cap/tsdnsproxy
         - name: TS_AUTHKEY
           valueFrom:
             secretKeyRef:
