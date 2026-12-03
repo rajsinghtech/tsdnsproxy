@@ -102,7 +102,7 @@ If the dig returns SERVFAIL, the proxy cannot reach its upstream resolver, even 
 
 The `"msg":"query"` log line for a SERVFAIL is logged at `WARN`. The line before it usually says why.
 
-- **NXDOMAIN or no A record upstream, on a translating rule.** With `translateid` 0 through 65535, a name the upstream does not know, or a name with only AAAA records, is SERVFAIL, not NXDOMAIN. The log shows `no IPv4 address found in response for missing.example.internal.`. With `translateid: 0`, an AAAA query for a name with no upstream AAAA is SERVFAIL too. Use a `zone` rule if you need NXDOMAIN passed through. See [Names whose answers fall outside the range](4via6.md#names-whose-answers-fall-outside-the-range).
+- **Upstream failure on a translating rule.** With `translateid` 0 through 65535, an upstream SERVFAIL, REFUSED, or timeout is SERVFAIL. The log shows `authoritative <name> A: ...` with the reason. An upstream NXDOMAIN, or a name with no A record, is passed through as NXDOMAIN or NODATA.
 - **Upstream unreachable.** `failed to process query from ...: backend query: all backends failed, last error: ...` or `backend query failed for ...`.
 - **`no backends available`.** Every upstream for the rule is in backoff after failures. Backoff doubles per failure up to 5 minutes. A fixed route can still fail until that expires, or until the process restarts.
 - **Timeout.** `query timeout from ...` after `-query-timeout` (default `10s`). Each upstream lookup in authoritative mode also has its own 5 second limit.
@@ -148,7 +148,6 @@ Several caches sit between a policy change and an answer:
 | --- | --- | --- |
 | whois and grants, per client | `5m` | `-cache-ttl` |
 | answers | answer TTL, clamped to `5s` through `1h` | `-cache-min-ttl`, `-cache-max-ttl`, `-cache-size` |
-| translated answers | 300 seconds (fixed TTL on authoritative answers) | as above |
 | SERVFAIL | 5 seconds | none |
 | failed upstream backoff | up to 5 minutes | none |
 

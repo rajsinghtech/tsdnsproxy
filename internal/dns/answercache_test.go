@@ -461,7 +461,7 @@ func TestHandleQueryCachesPeersSeparately(t *testing.T) {
 	if mustAAAA(t, again) != mustAAAA(t, first) {
 		t.Fatal("cached answer changed")
 	}
-	if again.Answers[0].Header.TTL != 290 {
+	if again.Answers[0].Header.TTL != 50 {
 		t.Fatalf("ttl %d", again.Answers[0].Header.TTL)
 	}
 	if calls.Load() != 2 {
