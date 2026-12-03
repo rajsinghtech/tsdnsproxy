@@ -50,7 +50,6 @@ type Config struct {
 	MaxUDPBytes         int
 	RateLimit           float64
 	RateBurst           int
-	QueryTimeout        time.Duration
 	UpstreamTimeout     time.Duration
 	UpstreamRetries     int
 	ServeStale          time.Duration
@@ -154,7 +153,6 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", constants.DefaultMaxUDP), "maximum UDP response size")
 	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
 	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
-	fs.DurationVar(&cfg.QueryTimeout, "query-timeout", env.duration("query-timeout", "TSDNSPROXY_QUERY_TIMEOUT", constants.QueryTimeout), "timeout for one DNS query")
 	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", env.duration("upstream-timeout", "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
 	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", env.int("upstream-retries", "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
 	fs.DurationVar(&cfg.ServeStale, "serve-stale", env.duration("serve-stale", "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
@@ -187,9 +185,6 @@ func (c Config) Validate() error {
 	}
 	if c.CacheTTL <= 0 {
 		return fmt.Errorf("cache-ttl must be positive")
-	}
-	if c.QueryTimeout <= 0 {
-		return fmt.Errorf("query-timeout must be positive")
 	}
 	if err := backend.CheckTimeout(c.UpstreamTimeout); err != nil {
 		return fmt.Errorf("upstream-timeout: %w", err)

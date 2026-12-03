@@ -113,7 +113,6 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 | `-http-addr` | `TSDNSPROXY_HTTP_ADDR` | `:8080` |
 | `-log-level` | `TSDNSPROXY_LOG_LEVEL` | `info` |
 | `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
-| `-query-timeout` | `TSDNSPROXY_QUERY_TIMEOUT` | `10s` |
 | `-upstream-timeout` | `TSDNSPROXY_UPSTREAM_TIMEOUT` | `2s` |
 | `-upstream-retries` | `TSDNSPROXY_UPSTREAM_RETRIES` | `1` |
 | `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
@@ -161,7 +160,7 @@ The cache key is the question name, type, class, the DO and CD bits, and a hash 
 An expired answer is kept for `-serve-stale` (default `1h`, at most `168h`, `0` turns it off), following RFC 8767. A query for it starts a refresh:
 
 - When the refresh answers within 1.8 seconds, the new answer is returned and cached.
-- When the refresh fails, returns SERVFAIL, or is still running at that point, the old answer is returned with every TTL set to 30 seconds. A slow refresh keeps running until `-query-timeout` and replaces the entry when it lands.
+- When the refresh fails, returns SERVFAIL, or is still running at that point, the old answer is returned with every TTL set to 30 seconds. A slow refresh keeps running until the query deadline and replaces the entry when it lands.
 - After a failed refresh, the stale answer is returned for 30 seconds without asking upstream again.
 
 This covers every cached answer: forwarded, rewritten, translated, and zone answers. A stored SERVFAIL is never served stale. A failed refresh never replaces a good answer. The key still includes the rules hash, so a changed grant does not see another rule's stale answer. `tsdnsproxy_cache_stale_total` counts stale answers. The query log shows `stale` in the cache column.
@@ -366,7 +365,7 @@ Synthesized answers are not cached.
 
 ## Upstream timeouts and retries
 
-Each attempt against one upstream is bounded by `-upstream-timeout` (default `2s`). Within an attempt, UDP gets a third of the time, and at least 250ms, before TCP is tried. Upstreams are asked in order. When every upstream fails, the list is asked again up to `-upstream-retries` times (default `1`). The whole query is still bounded by `-query-timeout`.
+Each attempt against one upstream is bounded by `-upstream-timeout` (default `2s`). Within an attempt, UDP gets a third of the time, and at least 250ms, before TCP is tried. Upstreams are asked in order. When every upstream fails, the list is asked again up to `-upstream-retries` times (default `1`). The whole query is bounded by a deadline derived from the matched rule's upstreams, `timeout`, and `retries`, from 1 to 30 seconds.
 
 A failed upstream backs off for 1 second, doubling up to 5 minutes. An upstream in backoff is asked after the healthy ones instead of being skipped, so a lone upstream is still tried during an outage.
 

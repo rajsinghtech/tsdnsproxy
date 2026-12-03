@@ -70,9 +70,6 @@ type Server struct {
 	// instead of forwarding it to the default upstreams.
 	RefuseUnmatched bool
 
-	// QueryTimeout bounds one client query, including upstream dials.
-	// Zero means 10 seconds.
-	QueryTimeout time.Duration
 	// MaxUDP is the largest UDP response written to a client.
 	// Zero means 1232 bytes. Clients that send no EDNS OPT still get 512.
 	MaxUDP int
@@ -547,17 +544,6 @@ func (s *Server) maxMessage() int {
 	return constants.DNSMaxMessageSize
 }
 
-func (s *Server) tcpLifetime() time.Duration {
-	timeout := 30 * time.Second
-	if s != nil && s.QueryTimeout > 0 && s.QueryTimeout*3 < timeout {
-		timeout = s.QueryTimeout * 3
-	}
-	if timeout < time.Second {
-		timeout = time.Second
-	}
-	return timeout
-}
-
 func (s *Server) trackListener() {
 	if s.Ready != nil {
 		s.Ready.AddListener()
@@ -586,11 +572,40 @@ func (s *Server) release() {
 	s.Metrics.Inflight(-1)
 }
 
-func (s *Server) queryTimeout() time.Duration {
-	if s != nil && s.QueryTimeout > 0 {
-		return s.QueryTimeout
+// queryBudget is the deadline for one query after rule matching. It covers
+// every upstream attempt the matched rule can make, clamped to
+// MinQueryTimeout through MaxQueryTimeout.
+func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Duration {
+	budgeter, ok := s.BackendMgr.(interface {
+		QueryBudget(backend.Policy, int) time.Duration
+	})
+	if !ok {
+		return constants.QueryTimeout
 	}
-	return constants.QueryTimeout
+	parser := s.GrantParser
+	if parser == nil {
+		parser = grants.NewParser()
+	}
+	unset := backend.Policy{Retries: -1}
+	var d time.Duration
+	_, grant, found := parser.FindBestMatch(grants.NormalizeDomain(qname), cfgs)
+	switch {
+	case !found:
+		d = budgeter.QueryBudget(unset, 0)
+	case grant.Static != nil, grant.IPNames != nil:
+		d = constants.MinQueryTimeout
+	case grant.Zone != nil:
+		d = 2 * grant.Zone.TimeoutValue()
+	default:
+		servers := 0
+		for _, raw := range grant.DNS {
+			if strings.TrimSpace(raw) != "" {
+				servers++
+			}
+		}
+		d = budgeter.QueryBudget(grant.UpstreamPolicy(), servers)
+	}
+	return min(max(d, constants.MinQueryTimeout), constants.MaxQueryTimeout)
 }
 
 func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Addr, packet []byte, via string) {
@@ -624,8 +639,9 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		s.emitQuery(start, via, qname, qtype, rcode, host, explain)
 	}()
 
-	// Create request-scoped context with timeout
-	queryCtx, cancel := context.WithTimeout(ctx, s.queryTimeout())
+	// The outer bound covers grant lookup. The matched rule sets a tighter
+	// deadline before any upstream is asked.
+	queryCtx, cancel := context.WithTimeout(ctx, constants.MaxQueryTimeout)
 	defer cancel()
 	queryCtx, trace = backend.WithTrace(queryCtx)
 
@@ -699,7 +715,8 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	}
 	m := s.matchRule(qname, grantCfgs)
 	match = &m
-	queryCtx = withRuleMatch(queryCtx, m)
+	queryCtx, cancelRule := context.WithTimeout(withRuleMatch(queryCtx, m), s.queryBudget(qname, grantCfgs))
+	defer cancelRule()
 	response, res, err := s.resolveCached(queryCtx, &msg, grantCfgs, sourceAddr(addr))
 	cacheState = cacheLabel(s.answers != nil, res)
 	if err != nil {
@@ -1434,8 +1451,7 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn, via str
 		}
 	}()
 
-	lifetime := s.tcpLifetime()
-	deadline := time.Now().Add(lifetime)
+	deadline := time.Now().Add(constants.TCPConnectionLifetime)
 	if err := conn.SetDeadline(deadline); err != nil {
 		s.Logf("failed to set connection deadline for %s: %v", conn.RemoteAddr(), err)
 		return
@@ -1443,7 +1459,7 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn, via str
 
 	const maxQueriesPerConn = 128
 	for n := 0; n < maxQueriesPerConn; n++ {
-		if err := conn.SetReadDeadline(time.Now().Add(s.queryTimeout())); err != nil {
+		if err := conn.SetReadDeadline(time.Now().Add(constants.TCPConnectionTimeout)); err != nil {
 			s.Logf("failed to set read deadline for %s: %v", conn.RemoteAddr(), err)
 			return
 		}

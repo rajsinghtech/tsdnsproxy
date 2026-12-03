@@ -57,14 +57,13 @@ func forwardServer(t *testing.T, upstream string) *Server {
 		LocalClient: &mockLocalClient{whoisFunc: func(context.Context, string) (*apitype.WhoIsResponse, error) {
 			return nil, fmt.Errorf("no whois")
 		}},
-		WhoisCache:   cache.NewWhoisCache(time.Minute),
-		GrantCache:   cache.NewGrantCache(time.Minute),
-		GrantParser:  grants.NewParser(),
-		BackendMgr:   mgr,
-		Logf:         t.Logf,
-		RulesOnly:    true,
-		MaxInflight:  8,
-		QueryTimeout: 2 * time.Second,
+		WhoisCache:  cache.NewWhoisCache(time.Minute),
+		GrantCache:  cache.NewGrantCache(time.Minute),
+		GrantParser: grants.NewParser(),
+		BackendMgr:  mgr,
+		Logf:        t.Logf,
+		RulesOnly:   true,
+		MaxInflight: 8,
 	}
 	path := t.TempDir() + "/rules.json"
 	if err := os.WriteFile(path, []byte(`{"example.internal":{"dns":["`+upstream+`"],"translateid":-1}}`), 0o644); err != nil {

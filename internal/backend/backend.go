@@ -126,6 +126,22 @@ func (m *Manager) effectivePolicy(ctx context.Context) Policy {
 	return out
 }
 
+// QueryBudget is the longest an ask can take under p: the attempt timeout,
+// times one pass plus retries, times the number of upstreams. servers is the
+// rule's upstream count, and 0 means the default upstreams.
+func (m *Manager) QueryBudget(p Policy, servers int) time.Duration {
+	eff := m.effectivePolicy(WithPolicy(context.Background(), p))
+	if servers <= 0 {
+		m.mu.RLock()
+		servers = len(m.defaultBackends)
+		m.mu.RUnlock()
+	}
+	if servers <= 0 {
+		servers = 1
+	}
+	return eff.Timeout * time.Duration(eff.Retries+1) * time.Duration(servers)
+}
+
 // Query tries backends in order until one answers.
 // Upstreams in backoff go last instead of being skipped, so a lone failing
 // upstream is still asked. Each attempt is bounded by the policy timeout.

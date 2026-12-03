@@ -153,3 +153,29 @@ func TestPolicyBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryBudget(t *testing.T) {
+	m, err := NewManager([]string{"10.0.0.53", "10.0.0.54"}, Dialers{Tailnet: HostDialer()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.SetPolicy(Policy{Timeout: 2 * time.Second, Retries: 1})
+	unset := Policy{Retries: -1}
+	for _, tc := range []struct {
+		name    string
+		p       Policy
+		servers int
+		want    time.Duration
+	}{
+		{"defaults, default upstreams", unset, 0, 8 * time.Second},
+		{"defaults, one rule upstream", unset, 1, 4 * time.Second},
+		{"rule timeout", Policy{Timeout: 500 * time.Millisecond, Retries: -1}, 3, 3 * time.Second},
+		{"rule timeout and no retries", Policy{Timeout: 500 * time.Millisecond, Retries: 0}, 3, 1500 * time.Millisecond},
+		{"rule retries", Policy{Retries: 2}, 1, 6 * time.Second},
+	} {
+		if got := m.QueryBudget(tc.p, tc.servers); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

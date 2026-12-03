@@ -105,7 +105,7 @@ The `"msg":"query"` log line for a SERVFAIL is logged at `WARN`. The line before
 - **Upstream failure on a translating rule.** With `translateid` 0 through 65535, an upstream SERVFAIL, REFUSED, or timeout is SERVFAIL. The log shows `authoritative <name> A: ...` with the reason. An upstream NXDOMAIN, or a name with no A record, is passed through as NXDOMAIN or NODATA.
 - **Upstream unreachable.** `failed to process query from ...: backend query: all backends failed, last error: ...` or `backend query failed for ...`.
 - **`no backends available`.** Every upstream for the rule is in backoff after failures. Backoff doubles per failure up to 5 minutes. A fixed route can still fail until that expires, or until the process restarts.
-- **Timeout.** `query timeout from ...` after `-query-timeout` (default `10s`). Each upstream lookup in authoritative mode also has its own 5 second limit.
+- **Timeout.** `query timeout from ...` after the query deadline, which the matched rule sets from its upstream count, `timeout`, and `retries`. See [Upstream timeouts and retries](../README.md#upstream-timeouts-and-retries).
 - **Rewrite too long.** A rewrite that makes a name longer than DNS allows is SERVFAIL.
 
 A SERVFAIL answer is cached for 5 seconds.
