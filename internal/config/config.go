@@ -169,7 +169,7 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.DurationVar(&cfg.AnswerMaxTTL, "cache-max-ttl", env.duration("cache-max-ttl", "TSDNSPROXY_CACHE_MAX_TTL", constants.DefaultAnswerMaxTTL), "longest time to keep a cached DNS answer")
 	fs.StringVar(&cfg.UIAddr, "ui-addr", envOr(getenv, "TSDNSPROXY_UI_ADDR", ":80"), "tailnet address for the status UI; empty or - disables it")
 	fs.StringVar(&raw.viewers, "ui-viewers", getenv("TSDNSPROXY_UI_VIEWERS"), "comma-separated capabilities (containing /) and groups allowed to open the UI; empty allows any identified viewer")
-	fs.StringVar(&raw.auditors, "ui-auditors", getenv("TSDNSPROXY_UI_AUDITORS"), "comma-separated capabilities and groups allowed to see peers, queries, access, and Lookup for any peer; empty allows nobody")
+	fs.StringVar(&raw.auditors, "ui-auditors", getenv("TSDNSPROXY_UI_AUDITORS"), "comma-separated capabilities and groups allowed to see recent queries and look up any peer; empty allows nobody")
 	fs.StringVar(&raw.trustedProxies, "ui-trusted-proxies", getenv("TSDNSPROXY_UI_TRUSTED_PROXIES"), "comma-separated CIDRs and tag: names whose connections may forward UI identity headers; CIDRs also reach the UI on -http-addr")
 	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")

@@ -165,3 +165,38 @@ func TestReadmeAdvancedTable(t *testing.T) {
 		}
 	}
 }
+
+// removedNames are the spellings of removed flags and environment variables
+// that docs might use. Only CHANGELOG.md may mention them.
+func removedNames() []string {
+	var out []string
+	for _, r := range removedSettings {
+		if r.Flag != "" {
+			out = append(out, "`-"+r.Flag+"`", "`-"+r.Flag+" ", "`-"+r.Flag+"=")
+		}
+		out = append(out, r.Env)
+	}
+	return out
+}
+
+func TestDocsUseCurrentNames(t *testing.T) {
+	files := []string{"../../README.md", "../../example-acl.json"}
+	for _, glob := range []string{"../../docs/*.md", "../../docs/*/*.md", "../../k8s/*.yaml"} {
+		matches, err := filepath.Glob(glob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, matches...)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range removedNames() {
+			if strings.Contains(string(data), name) {
+				t.Errorf("%s mentions removed %s", file, strings.Trim(name, " `"))
+			}
+		}
+	}
+}

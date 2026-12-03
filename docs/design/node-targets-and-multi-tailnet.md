@@ -1,6 +1,6 @@
 # Node targets and multi-tailnet rules
 
-Status: proposal. Part of it (allow-list only, as `-refuse-unmatched`) is built on this branch.
+Status: proposal. Part of it (allow-list only, as `-unmatched=refuse`) is built.
 
 ## Goals
 
@@ -28,7 +28,7 @@ On draft PR #103 (head `dd9dcaa`, not merged):
 
 Added on this branch:
 
-- `-refuse-unmatched` (`TSDNSPROXY_REFUSE_UNMATCHED`). See "Allow-list only" below.
+- `-unmatched=refuse` (`TSDNSPROXY_UNMATCHED`). See "Allow-list only" below.
 
 ## Part A: node and tag targets
 
@@ -62,7 +62,7 @@ Optional fields, shared with `service`:
 - A gets the IPv4 tailnet addresses, AAAA the IPv6 ones. A family with no address is NODATA, as with `service`.
 - A tag answer is sorted by address and capped at 16 records so a UDP answer stays small.
 - The proxy's own node can be a target. It is read from `Self`, not the peer list.
-- No address and no `addrs`: forward to the default upstreams, as `service` does today. Under `-refuse-unmatched` this still forwards a listed name. See open questions.
+- No address and no `addrs`: forward to the default upstreams, as `service` does today. Under `-unmatched=refuse` this still forwards a listed name. See open questions.
 
 ### Visibility
 
@@ -124,12 +124,12 @@ Add an optional `@tailnet` key to the rules file, and a `-tailnet <label>` flag 
 
 - Shared keys apply to every instance. A section's `rules` override them key by key. `null` removes a shared key.
 - `inherit`, when set, keeps only the listed shared keys. A section with `"unmatched": "refuse"` inherits nothing unless `inherit` is set. A shared rule added later is never exposed to an untrusted tailnet by accident.
-- `unmatched` is `forward` (default) or `refuse`. `refuse` is the same as `-refuse-unmatched`. Either one turns it on.
+- `unmatched` is `forward` (default) or `refuse`. `refuse` is the same as `-unmatched=refuse`. Either one turns it on.
 - No `-tailnet` flag: the `@tailnet` key is ignored and the shared keys apply. Existing files keep working.
 - A `-tailnet` label with no section is a startup error, so a typo does not silently give a guest instance the full rule set.
 - `@tailnet` is valid only in a rules file. An ACL grant with it is rejected.
 
-The effective rules are computed once per load. Grants, `-rules-only`, the answer cache, and the UI all see a plain rule map as they do today, so nothing below the loader changes. The cache key already hashes the effective rules.
+The effective rules are computed once per load. Grants, `-grants=false`, the answer cache, and the UI all see a plain rule map as they do today, so nothing below the loader changes. The cache key already hashes the effective rules.
 
 ### One process for several tailnets (not recommended now)
 
@@ -145,12 +145,12 @@ This touches most of `internal/dns/server.go`. Build it only if running one inst
 
 ### Allow-list only
 
-Built on this branch as `-refuse-unmatched`:
+Built as `-unmatched=refuse`:
 
 - A name that matches no rule gets REFUSED. Nothing is sent upstream. The answer is not authoritative and has no records. All paths (UDP, TCP, the PeerAPI `/dns-query` path, and Lookup with resolve) go through the same check.
 - Matched rules work as before, including rules that use the default upstreams (`dns` empty with `translateid`, an empty `zone.fallback`, a target with no address).
 - With ACL grants, a caller with no grant matches nothing and is refused.
-- ACL grants are rules. On a tailnet whose policy you do not control, its admins can grant any name and any upstream. Pair the flag with `-rules-only` there.
+- ACL grants are rules. On a tailnet whose policy you do not control, its admins can grant any name and any upstream. Pair the flag with `-grants=false` there.
 - Query logs show action `refuse`. The Rules tab says unmatched names are refused. `/api/config` has `refuse_unmatched`.
 
 REFUSED, not NXDOMAIN:
@@ -164,7 +164,7 @@ A follow-up could add Extended DNS Error 18 (Prohibited, RFC 8914) when the quer
 
 ## Phased plan
 
-1. This branch. `-refuse-unmatched` with tests, README, CHANGELOG. No breaking change.
+1. Done. `-unmatched=refuse` with tests, README, CHANGELOG. No breaking change.
 2. Land PR #103. Decide `target` vs `service` before it merges. Renaming to `target` breaks nothing released.
 3. Node and tag targets. Peer index in `internal/vip`, `handleTarget`, validation, cache generation, UI. Tests with a fake IPN bus feeding `InitialStatus`, `PeersChanged`, `PeersRemoved`, and `Online` patches, like `internal/vip/vip_test.go` on PR #103.
 4. `@tailnet` sections and `-tailnet`, with `unmatched` and `inherit`. Still one instance per tailnet. Add a fuzz case for the new document shape to `FuzzParseRules`.
@@ -180,4 +180,4 @@ A follow-up could add Extended DNS Error 18 (Prohibited, RFC 8914) when the quer
 
 - Under `refuse`, should a target with no address answer NODATA instead of forwarding the listed name upstream?
 - Should the tag answer cap of 16 be configurable?
-- Should `-refuse-unmatched` without `-rules-only` log a warning at startup?
+- Should `-unmatched=refuse` without `-grants=false` log a warning at startup?
