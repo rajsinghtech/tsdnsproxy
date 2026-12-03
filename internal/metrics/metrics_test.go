@@ -101,3 +101,24 @@ func TestNilMetrics(t *testing.T) {
 		t.Fatal("nil handler")
 	}
 }
+
+func TestRuleParseErrorMetrics(t *testing.T) {
+	m := New(Options{})
+	m.WatchGrants(func() GrantView { return GrantView{FileError: true, GrantErrorPeers: 2} })
+	m.RulesParseError("file")
+	m.RulesParseError("grant")
+	m.RulesParseError("grant")
+	rr := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body, _ := io.ReadAll(rr.Body)
+	for _, want := range []string{
+		`tsdnsproxy_rules_last_good{source="file"} 1`,
+		`tsdnsproxy_rules_last_good{source="grant"} 2`,
+		`tsdnsproxy_rules_parse_errors_total{source="file"} 1`,
+		`tsdnsproxy_rules_parse_errors_total{source="grant"} 2`,
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("missing %s\n%s", want, body)
+		}
+	}
+}

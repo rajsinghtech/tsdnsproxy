@@ -87,3 +87,21 @@ func TestHTTPHandlers(t *testing.T) {
 		t.Fatalf("shutdown ready %d", rr.Code)
 	}
 }
+
+func TestHealthRuleErrors(t *testing.T) {
+	state := &State{Grants: func() GrantStatus {
+		return GrantStatus{CapName: "example.com/cap/dns", GrantRules: 3, FileRules: 2,
+			FileError: "rules file /etc/tsdnsproxy/rules.json: bad", GrantErrorPeers: 1, GrantError: "grant 0 rule example.internal: bad"}
+	}}
+	srv := &Server{state: state}
+	rr := httptest.NewRecorder()
+	srv.health(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"grant":3,"file":2,"file_error":"rules file /etc/tsdnsproxy/rules.json: bad","grant_error":"grant 0 rule example.internal: bad","grant_error_peers":1}`
+	if got := string(raw["rules"]); got != want {
+		t.Fatalf("rules = %s", got)
+	}
+}

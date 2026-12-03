@@ -25,6 +25,7 @@ type Metrics struct {
 	cacheMisses  prometheus.Counter
 	cacheEvicts  prometheus.Counter
 	cacheStale   prometheus.Counter
+	parseErrs    *prometheus.CounterVec
 
 	rules            *ruleLabels
 	callers          *callerSet
@@ -120,12 +121,16 @@ func New(opts Options) *Metrics {
 			Help: "Expired DNS answers served because a refresh failed or was slow.",
 		}),
 	}
+	m.parseErrs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "tsdnsproxy_rules_parse_errors_total",
+		Help: "Rule updates that failed to parse. source is grant or file. The last good rules stay in use.",
+	}, []string{"source"})
 	callers := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "tsdnsproxy_callers",
 		Help: "Distinct client addresses that sent a query within the caller window. Capped at 10000 addresses.",
 	}, func() float64 { return float64(m.callers.count()) })
 	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts, m.cacheStale,
-		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, callers)
+		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, m.parseErrs, callers)
 	return m
 }
 
@@ -135,6 +140,11 @@ type GrantView struct {
 	Granted    bool
 	GrantRules int
 	FileRules  int
+	// FileError is true while the rules file serves its last good rules
+	// after a failed reload.
+	FileError bool
+	// GrantErrorPeers is the number of peers serving last good grant rules.
+	GrantErrorPeers int
 }
 
 var (
@@ -142,6 +152,8 @@ var (
 		"Capability read from ACL grants. The value is always 1.", []string{"cap_name"}, nil)
 	capGrantedDesc = prometheus.NewDesc("tsdnsproxy_cap_granted",
 		"1 when an ACL grant for the capability reaches this node, otherwise 0. It is 0 until the first check.", nil, nil)
+	lastGoodDesc = prometheus.NewDesc("tsdnsproxy_rules_last_good",
+		"Rules served from the last good update because the current one failed to parse: 1 for the rules file, or the number of peers for grants.", []string{"source"}, nil)
 	rulesDesc = prometheus.NewDesc("tsdnsproxy_rules",
 		"Loaded DNS rules by source: grant (ACL grants reaching this node) or file (rules file).", []string{"source"}, nil)
 )
@@ -154,6 +166,7 @@ func (c grantCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- capInfoDesc
 	ch <- capGrantedDesc
 	ch <- rulesDesc
+	ch <- lastGoodDesc
 }
 
 func (c grantCollector) Collect(ch chan<- prometheus.Metric) {
@@ -166,6 +179,20 @@ func (c grantCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(capGrantedDesc, prometheus.GaugeValue, granted)
 	ch <- prometheus.MustNewConstMetric(rulesDesc, prometheus.GaugeValue, float64(v.GrantRules), "grant")
 	ch <- prometheus.MustNewConstMetric(rulesDesc, prometheus.GaugeValue, float64(v.FileRules), "file")
+	fileErr := 0.0
+	if v.FileError {
+		fileErr = 1
+	}
+	ch <- prometheus.MustNewConstMetric(lastGoodDesc, prometheus.GaugeValue, float64(v.GrantErrorPeers), "grant")
+	ch <- prometheus.MustNewConstMetric(lastGoodDesc, prometheus.GaugeValue, fileErr, "file")
+}
+
+// RulesParseError counts a rule update from source that failed to parse.
+func (m *Metrics) RulesParseError(source string) {
+	if m == nil {
+		return
+	}
+	m.parseErrs.WithLabelValues(source).Inc()
 }
 
 // WatchGrants registers the cap and rules gauges. view is called on each

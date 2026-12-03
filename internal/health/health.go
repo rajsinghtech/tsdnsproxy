@@ -25,6 +25,13 @@ type GrantStatus struct {
 	Granted    bool
 	GrantRules int
 	FileRules  int
+	// FileError is the last failed rules file reload, or empty. While it is
+	// set, the last good file rules are served.
+	FileError string
+	// GrantErrorPeers is the number of peers serving last good grant rules
+	// because their current grant failed to parse. GrantError is one failure.
+	GrantErrorPeers int
+	GrantError      string
 }
 
 // State is the readiness view shared by listeners and the HTTP server.
@@ -170,6 +177,11 @@ type capBody struct {
 type rulesBody struct {
 	Grant int `json:"grant"`
 	File  int `json:"file"`
+	// FileError and GrantError are set while last good rules are served
+	// after an update failed to parse.
+	FileError       string `json:"file_error,omitempty"`
+	GrantError      string `json:"grant_error,omitempty"`
+	GrantErrorPeers int    `json:"grant_error_peers,omitempty"`
 }
 
 func (s *Server) snapshot(ctx context.Context) statusBody {
@@ -190,7 +202,7 @@ func (s *Server) snapshot(ctx context.Context) statusBody {
 	if s.state.Grants != nil {
 		g := s.state.Grants()
 		body.Cap = &capBody{Name: g.CapName, Checked: g.Checked, Granted: g.Granted}
-		body.Rules = &rulesBody{Grant: g.GrantRules, File: g.FileRules}
+		body.Rules = &rulesBody{Grant: g.GrantRules, File: g.FileRules, FileError: g.FileError, GrantError: g.GrantError, GrantErrorPeers: g.GrantErrorPeers}
 	}
 	return body
 }
