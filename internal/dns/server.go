@@ -630,7 +630,7 @@ func (s *Server) maxMessage() int {
 	if s != nil && s.MaxMessage > 0 {
 		return s.MaxMessage
 	}
-	return 65535
+	return constants.DNSMaxMessageSize
 }
 
 func (s *Server) tcpLifetime() time.Duration {
@@ -676,7 +676,7 @@ func (s *Server) queryTimeout() time.Duration {
 	if s != nil && s.QueryTimeout > 0 {
 		return s.QueryTimeout
 	}
-	return 10 * time.Second
+	return constants.QueryTimeout
 }
 
 func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Addr, packet []byte, via string) {

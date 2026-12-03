@@ -19,7 +19,7 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 		{"TSDNSPROXY_DNS_CACHE", "enabled", "-dns-cache"},
 	} {
 		env := map[string]string{tc.key: tc.value}
-		_, err := Parse(nil, func(k string) string { return env[k] })
+		_, err := parse(nil, func(k string) string { return env[k] })
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s=%s: err %v, want %q", tc.key, tc.value, err, tc.want)
 		}
@@ -28,7 +28,7 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 
 func TestParseReportsEveryBadEnvValue(t *testing.T) {
 	env := map[string]string{"TSDNSPROXY_CACHE_TTL": "30", "TSDNSPROXY_RATE_BURST": "x"}
-	_, err := Parse(nil, func(k string) string { return env[k] })
+	_, err := parse(nil, func(k string) string { return env[k] })
 	if err == nil || !strings.Contains(err.Error(), "-cache-ttl") || !strings.Contains(err.Error(), "-rate-burst") {
 		t.Fatalf("err %v", err)
 	}
@@ -36,7 +36,7 @@ func TestParseReportsEveryBadEnvValue(t *testing.T) {
 
 func TestFlagOverridesBadEnvValue(t *testing.T) {
 	env := map[string]string{"TSDNSPROXY_CACHE_TTL": "30"}
-	cfg, err := Parse([]string{"-cache-ttl", "45s"}, func(k string) string { return env[k] })
+	cfg, err := parse([]string{"-cache-ttl", "45s"}, func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}

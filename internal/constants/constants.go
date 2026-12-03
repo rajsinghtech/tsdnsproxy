@@ -7,6 +7,9 @@ const (
 	DNSMinMessageSize = 12 // DNS header size
 	DNSMaxMessageSize = 65535
 	DNSDefaultPort    = 53
+	// DefaultMaxUDP is the largest UDP response unless configured. It stays
+	// under a typical internet MTU once IP and UDP headers are counted.
+	DefaultMaxUDP = 1232
 )
 
 // Server configuration

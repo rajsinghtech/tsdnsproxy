@@ -174,13 +174,6 @@ func main() {
 		"ui_history", cfg.UIHistory,
 	)
 
-	if cfg.AuthKey == "" && cfg.ClientID == "" {
-		log.Fatal("auth key or client id is required (set TS_AUTHKEY, or TS_CLIENT_ID with an ID token source)")
-	}
-	if cfg.RulesOnly && cfg.RulesFile == "" {
-		log.Fatal("-rules-only requires -rules-file")
-	}
-
 	var rules *grants.RulesFile
 	if cfg.RulesFile != "" {
 		loaded, err := grants.OpenRulesFile(cfg.RulesFile)
