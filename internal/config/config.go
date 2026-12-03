@@ -57,15 +57,9 @@ type Config struct {
 	AnswerMaxTTL        time.Duration
 	UIAddr              string
 	UIHistory           int
-	UICap               string
-	UIAuditCap          string
+	UIViewers           []string
+	UIAuditors          []string
 	UITrustedProxyTags  []string
-	UIUserHeader        string
-	UINameHeader        string
-	UIGroupsHeader      string
-	UIGroups            []string
-	UIAuditGroups       []string
-	UILocalAddr         string
 	UITrustedProxyCIDRs []netip.Prefix
 	MetricsRuleLimit    int
 }
@@ -98,20 +92,16 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
-	cfg.UITrustedProxyTags = splitList(raw.proxyTags)
-	cfg.UIGroups = splitList(raw.viewGroups)
-	cfg.UIAuditGroups = splitList(raw.auditGroups)
-	cfg.UIUserHeader = strings.TrimSpace(raw.userHeader)
-	cfg.UINameHeader = strings.TrimSpace(raw.nameHeader)
-	cfg.UIGroupsHeader = strings.TrimSpace(raw.groupsHeader)
-	cfg.UILocalAddr = strings.TrimSpace(cfg.UILocalAddr)
 	cfg.CapName = strings.TrimSpace(cfg.CapName)
 	cfg.Unmatched = strings.ToLower(strings.TrimSpace(cfg.Unmatched))
-	cidrs, err := parsePrefixes(raw.proxyCIDRs)
+	cfg.UIViewers = splitList(raw.viewers)
+	cfg.UIAuditors = splitList(raw.auditors)
+	cidrs, tags, err := parseTrustedProxies(raw.trustedProxies)
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.UITrustedProxyCIDRs = cidrs
+	cfg.UITrustedProxyTags = tags
 	if cfg.UIAddr == "-" {
 		cfg.UIAddr = ""
 	}
@@ -129,7 +119,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 
 // rawFlags holds flag values that Parse turns into typed Config fields.
 type rawFlags struct {
-	proxyTags, userHeader, nameHeader, groupsHeader, viewGroups, auditGroups, proxyCIDRs string
+	viewers, auditors, trustedProxies string
 }
 
 // registerFlags defines every flag on fs, with environment defaults from
@@ -169,18 +159,11 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.DurationVar(&cfg.AnswerMinTTL, "cache-min-ttl", env.duration("cache-min-ttl", "TSDNSPROXY_CACHE_MIN_TTL", constants.DefaultAnswerMinTTL), "shortest time to keep a cached DNS answer")
 	fs.DurationVar(&cfg.AnswerMaxTTL, "cache-max-ttl", env.duration("cache-max-ttl", "TSDNSPROXY_CACHE_MAX_TTL", constants.DefaultAnswerMaxTTL), "longest time to keep a cached DNS answer")
 	fs.StringVar(&cfg.UIAddr, "ui-addr", envOr(getenv, "TSDNSPROXY_UI_ADDR", ":80"), "tailnet address for the status UI; empty or - disables it")
+	fs.StringVar(&raw.viewers, "ui-viewers", getenv("TSDNSPROXY_UI_VIEWERS"), "comma-separated capabilities (containing /) and groups allowed to open the UI; empty allows any identified viewer")
+	fs.StringVar(&raw.auditors, "ui-auditors", getenv("TSDNSPROXY_UI_AUDITORS"), "comma-separated capabilities and groups allowed to see peers, queries, access, and Lookup for any peer; empty allows nobody")
+	fs.StringVar(&raw.trustedProxies, "ui-trusted-proxies", getenv("TSDNSPROXY_UI_TRUSTED_PROXIES"), "comma-separated CIDRs and tag: names whose connections may forward UI identity headers; CIDRs also reach the UI on -http-addr")
 	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
-	fs.StringVar(&cfg.UICap, "ui-cap", getenv("TSDNSPROXY_UI_CAP"), "capability required to open the UI; empty allows any identified tailnet peer")
-	fs.StringVar(&cfg.UIAuditCap, "ui-audit-cap", getenv("TSDNSPROXY_UI_AUDIT_CAP"), "capability a direct viewer needs to see peers, queries, and access; empty means no direct viewer can")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
-	fs.StringVar(&cfg.UILocalAddr, "ui-local-addr", getenv("TSDNSPROXY_UI_LOCAL_ADDR"), "optional pod address for the status UI, for example 0.0.0.0:8081")
-	fs.StringVar(&raw.proxyCIDRs, "ui-trusted-proxy-cidrs", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_CIDRS"), "comma-separated CIDRs whose connections may forward UI identity headers")
-	fs.StringVar(&raw.proxyTags, "ui-trusted-proxy-tags", getenv("TSDNSPROXY_UI_TRUSTED_PROXY_TAGS"), "comma-separated tags whose nodes may forward UI identity headers")
-	fs.StringVar(&raw.userHeader, "ui-user-header", envOr(getenv, "TSDNSPROXY_UI_USER_HEADER", "Tailscale-User-Login"), "header with the proxied user login")
-	fs.StringVar(&raw.nameHeader, "ui-name-header", envOr(getenv, "TSDNSPROXY_UI_NAME_HEADER", "Tailscale-User-Name"), "header with the proxied display name")
-	fs.StringVar(&raw.groupsHeader, "ui-groups-header", envOr(getenv, "TSDNSPROXY_UI_GROUPS_HEADER", "X-Tailscale-Groups"), "header with comma-separated proxied groups")
-	fs.StringVar(&raw.viewGroups, "ui-groups", getenv("TSDNSPROXY_UI_GROUPS"), "comma-separated groups allowed to open the UI")
-	fs.StringVar(&raw.auditGroups, "ui-audit-groups", getenv("TSDNSPROXY_UI_AUDIT_GROUPS"), "comma-separated groups a proxied user needs to see peers, queries, and access; empty means no proxied user can")
 }
 
 // Validate checks the values that can be rejected before the process starts.
@@ -238,30 +221,10 @@ func (c Config) Validate() error {
 			return fmt.Errorf("ui-addr: %w", err)
 		}
 	}
-	if c.UILocalAddr != "" {
-		if _, err := net.ResolveTCPAddr("tcp", c.UILocalAddr); err != nil {
-			return fmt.Errorf("ui-local-addr: %w", err)
-		}
-		if len(c.UITrustedProxyCIDRs) == 0 {
-			return fmt.Errorf("ui-local-addr requires ui-trusted-proxy-cidrs")
-		}
-	}
-	if err := validHeaderName("ui-user-header", c.UIUserHeader); err != nil {
+	if err := validAccess("ui-viewers", c.UIViewers); err != nil {
 		return err
 	}
-	if err := validHeaderName("ui-name-header", c.UINameHeader); err != nil {
-		return err
-	}
-	if err := validHeaderName("ui-groups-header", c.UIGroupsHeader); err != nil {
-		return err
-	}
-	if err := validList("ui-trusted-proxy-tags", c.UITrustedProxyTags); err != nil {
-		return err
-	}
-	if err := validList("ui-groups", c.UIGroups); err != nil {
-		return err
-	}
-	if err := validList("ui-audit-groups", c.UIAuditGroups); err != nil {
+	if err := validAccess("ui-auditors", c.UIAuditors); err != nil {
 		return err
 	}
 	if _, err := ServiceListeners(c.ListenAddrs); err != nil {
@@ -347,26 +310,31 @@ func ParseLogLevel(raw string) (slog.Level, error) {
 	}
 }
 
-func parsePrefixes(raw string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
+// parseTrustedProxies splits -ui-trusted-proxies into prefixes and tags.
+func parseTrustedProxies(raw string) ([]netip.Prefix, []string, error) {
+	var cidrs []netip.Prefix
+	var tags []string
 	seen := map[netip.Prefix]struct{}{}
-	for _, part := range strings.Split(raw, ",") {
-		item := strings.TrimSpace(part)
-		if item == "" {
+	for _, item := range splitList(raw) {
+		if strings.HasPrefix(item, "tag:") {
+			if len(item) == len("tag:") || len(item) > 128 || strings.ContainsAny(item, " \t\r\n") {
+				return nil, nil, fmt.Errorf("ui-trusted-proxies tag %q is invalid", item)
+			}
+			tags = append(tags, item)
 			continue
 		}
 		p, err := netip.ParsePrefix(item)
 		if err != nil {
-			return nil, fmt.Errorf("ui-trusted-proxy-cidrs %q: %w", item, err)
+			return nil, nil, fmt.Errorf("ui-trusted-proxies %q is not a CIDR or a tag: name", item)
 		}
 		p = p.Masked()
 		if _, ok := seen[p]; ok {
 			continue
 		}
 		seen[p] = struct{}{}
-		out = append(out, p)
+		cidrs = append(cidrs, p)
 	}
-	return out, nil
+	return cidrs, tags, nil
 }
 
 func splitList(raw string) []string {
@@ -386,32 +354,20 @@ func splitList(raw string) []string {
 	return out
 }
 
-func validHeaderName(flagName, name string) error {
-	if name == "" {
-		return fmt.Errorf("%s is empty", flagName)
-	}
-	if len(name) > 128 || !tokenString(name) {
-		return fmt.Errorf("%s %q is not a header name", flagName, name)
-	}
-	return nil
-}
-
-func validList(flagName string, items []string) error {
+// validAccess checks -ui-viewers or -ui-auditors. An entry containing "/"
+// must be a capability name.
+func validAccess(flagName string, items []string) error {
 	for _, item := range items {
 		if len(item) > 128 || strings.ContainsAny(item, " \t\r\n") {
 			return fmt.Errorf("%s entry %q is invalid", flagName, item)
 		}
-	}
-	return nil
-}
-
-func tokenString(name string) bool {
-	for _, r := range name {
-		if r <= ' ' || r >= 127 || r == ':' {
-			return false
+		if strings.Contains(item, "/") {
+			if err := grants.ValidateCapName(item); err != nil {
+				return fmt.Errorf("%s entry %q: %w", flagName, item, err)
+			}
 		}
 	}
-	return true
+	return nil
 }
 
 func envOr(getenv func(string) string, key, fallback string) string {

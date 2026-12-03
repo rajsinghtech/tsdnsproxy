@@ -15,8 +15,6 @@ type Snapshot struct {
 	RulesUpdated    time.Time  `json:"rules_updated"`
 	HistoryEnabled  bool       `json:"history_enabled"`
 	HistoryLimit    int        `json:"history_limit"`
-	ViewCap         string     `json:"view_cap"`
-	AuditCap        string     `json:"audit_cap"`
 	Viewer          Viewer     `json:"viewer,omitempty"`
 	Listeners       []Listener `json:"listeners"`
 	Service         Service    `json:"service"`

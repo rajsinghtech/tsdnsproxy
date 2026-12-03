@@ -15,12 +15,11 @@ func TestGrantedCapOnlyWhenItMatched(t *testing.T) {
 		dnsCap   = "example.com/cap/dns"
 	)
 	srv := &Server{
+		Viewers:  []string{viewCap, "dns-admins"},
+		Auditors: []string{auditCap},
 		Snapshot: func() Snapshot {
 			return Snapshot{CapName: dnsCap, Version: "dev"}
 		},
-		ViewCap:           viewCap,
-		AuditCap:          auditCap,
-		ViewGroups:        []string{"dns-admins"},
 		TrustedProxyTags:  []string{"tag:proxy"},
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {

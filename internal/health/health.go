@@ -108,9 +108,26 @@ func (s *State) Ready(ctx context.Context) bool {
 
 // Server is the HTTP listener for /health, /ready, and /metrics.
 type Server struct {
-	state   *State
-	metrics http.Handler
-	http    *http.Server
+	state    *State
+	metrics  http.Handler
+	http     *http.Server
+	fallback atomic.Pointer[http.Handler]
+}
+
+// SetFallback serves h for every path other than /health, /ready, and
+// /metrics. Until it is set, those paths return 404.
+func (s *Server) SetFallback(h http.Handler) {
+	if s != nil && h != nil {
+		s.fallback.Store(&h)
+	}
+}
+
+func (s *Server) serveFallback(w http.ResponseWriter, r *http.Request) {
+	if h := s.fallback.Load(); h != nil {
+		(*h).ServeHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 // Start listens on addr until Shutdown or ctx is canceled.
@@ -125,6 +142,7 @@ func Start(ctx context.Context, addr string, state *State, metrics http.Handler)
 	if metrics != nil {
 		mux.Handle("/metrics", metrics)
 	}
+	mux.HandleFunc("/", s.serveFallback)
 	s.http = &http.Server{
 		Addr:              addr,
 		Handler:           mux,

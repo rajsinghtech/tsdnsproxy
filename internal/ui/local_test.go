@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -15,8 +13,8 @@ import (
 func TestTrustedCIDRProxy(t *testing.T) {
 	var whoisCalls atomic.Int32
 	srv := &Server{
-		ViewGroups:        []string{"dns-admins"},
-		AuditGroups:       []string{"dns-auditors"},
+		Viewers:           []string{"dns-admins"},
+		Auditors:          []string{"dns-auditors"},
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("10.0.0.0/8")},
 		WhoIs: func(context.Context, string) (*Caller, error) {
 			whoisCalls.Add(1)
@@ -78,7 +76,7 @@ func TestTrustedCIDRProxy(t *testing.T) {
 func TestTailnetPathIgnoresHeadersWhenOutsideCIDR(t *testing.T) {
 	var whoisCalls atomic.Int32
 	srv := &Server{
-		ViewCap:           "example.com/cap/dns",
+		Viewers:           []string{"example.com/cap/dns"},
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 		WhoIs: func(_ context.Context, ip string) (*Caller, error) {
 			whoisCalls.Add(1)
@@ -127,7 +125,7 @@ func TestEmptyGroupsAllowTrustedCIDR(t *testing.T) {
 func TestHealthzIsOpen(t *testing.T) {
 	var whoisCalls atomic.Int32
 	srv := &Server{
-		ViewCap:           "example.com/cap/dns",
+		Viewers:           []string{"example.com/cap/dns"},
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 		WhoIs: func(context.Context, string) (*Caller, error) {
 			whoisCalls.Add(1)
@@ -153,7 +151,7 @@ func TestHealthzIsOpen(t *testing.T) {
 	}
 }
 
-func TestServeLocalRejectsUntrustedAddress(t *testing.T) {
+func TestLocalHandlerRejectsUntrustedAddress(t *testing.T) {
 	srv := &Server{
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 		WhoIs: func(context.Context, string) (*Caller, error) {
@@ -161,42 +159,16 @@ func TestServeLocalRejectsUntrustedAddress(t *testing.T) {
 			return nil, nil
 		},
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	h := srv.LocalHandler()
+	user := map[string]string{"Tailscale-User-Login": "alice@example.com"}
+	if rec := callHeaders(h, "127.0.0.1:9", "/healthz", nil); rec.Code != 200 || rec.Body.Len() != 0 {
+		t.Fatalf("healthz %d %q", rec.Code, rec.Body.String())
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	errc := make(chan error, 1)
-	go func() {
-		errc <- srv.ServeLocal(ctx, func() (net.Listener, error) { return ln, nil })
-	}()
-	base := "http://" + ln.Addr().String()
-	health, err := http.Get(base + "/healthz")
-	if err != nil {
-		t.Fatal(err)
+	if rec := callHeaders(h, "127.0.0.1:9", "/api/config", user); rec.Code != http.StatusForbidden {
+		t.Fatalf("untrusted address %d", rec.Code)
 	}
-	body, _ := io.ReadAll(health.Body)
-	health.Body.Close()
-	if health.StatusCode != 200 || len(body) != 0 {
-		t.Fatalf("healthz %d %q", health.StatusCode, body)
-	}
-	req, err := http.NewRequest(http.MethodGet, base+"/api/config", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Tailscale-User-Login", "alice@example.com")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusForbidden {
-		t.Fatalf("config %d", res.StatusCode)
-	}
-	cancel()
-	if err := <-errc; err != nil {
-		t.Fatal(err)
+	if rec := callHeaders(h, "10.0.0.5:9", "/api/config", user); rec.Code != http.StatusOK {
+		t.Fatalf("trusted address %d", rec.Code)
 	}
 }
 
