@@ -85,8 +85,8 @@ func TestLookupWithoutAuditRuleIsSelfOnly(t *testing.T) {
 }
 
 func TestLookupViewCapFallbackIsNotAudit(t *testing.T) {
-	// An empty audit capability lets view holders open Peers, but it must not
-	// let them explain another caller's rules.
+	// An empty audit capability gives view holders neither Peers nor
+	// another caller's rules.
 	srv, seen := lookupServer(&Server{
 		ViewCap: viewCap,
 		WhoIs: tailnetWhoIs(map[string]*Caller{
@@ -94,7 +94,7 @@ func TestLookupViewCapFallbackIsNotAudit(t *testing.T) {
 		}),
 	})
 	h := srv.Handler()
-	if res := call(h, "100.64.0.2:9", "/api/peers"); res.Code != 200 {
+	if res := call(h, "100.64.0.2:9", "/api/peers"); res.Code != http.StatusForbidden {
 		t.Fatalf("peers %d", res.Code)
 	}
 	if res := call(h, "100.64.0.2:9", "/api/lookup?name=a.example.internal&peer=100.64.0.3"); res.Code != http.StatusForbidden {
@@ -194,12 +194,11 @@ func TestLookupTrustedCIDR(t *testing.T) {
 	cidrs := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	alice := map[string]string{"Tailscale-User-Login": "alice@example.com", "X-Tailscale-Groups": "dns-readers"}
 
-	// The operator put this proxy in front of the local listener; with no
-	// audit groups its users are admins, as on Peers and Queries.
-	open, _ := lookupServer(&Server{TrustedProxyCIDRs: cidrs})
+	// Without audit groups nobody behind the proxy may explain another peer.
+	open, openSeen := lookupServer(&Server{TrustedProxyCIDRs: cidrs})
 	res := callLocal(open.Handler(), "10.0.0.5:9", "/api/lookup?name=a.example.internal&peer=100.64.0.3", alice)
-	if res.Code != 200 || lookupScope(t, res.Code, res.Body.Bytes()) != "any" {
-		t.Fatalf("cidr %d %s", res.Code, res.Body.String())
+	if res.Code != http.StatusForbidden || len(openSeen()) != 0 {
+		t.Fatalf("cidr without audit groups %d %s", res.Code, res.Body.String())
 	}
 
 	gated, seen := lookupServer(&Server{

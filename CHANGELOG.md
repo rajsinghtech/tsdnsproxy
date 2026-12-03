@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- Security: Peers, Queries, Access, and Lookup for another peer now fail closed. With `-ui-audit-cap` empty, no direct tailnet viewer can open them, and with `-ui-audit-groups` empty, no proxied user can (trusted tag or trusted CIDR). Before, an empty setting fell back to the view rule, so any viewer could read raw grants, other callers' queries, and the access report. Set `-ui-audit-cap` or `-ui-audit-groups` to keep those pages.
 - `/api/lookup` only explains the viewer's own address unless the viewer passes an explicit audit rule: `-ui-audit-cap` held by a direct tailnet viewer, `-ui-audit-groups` for a trusted-tag proxy user, or the audit groups for a trusted-CIDR proxy user. A direct viewer's `peer` defaults to its connecting address, and another address returns 403. A proxied viewer without the audit rule must leave `peer` empty. Before, any viewer could name any peer and resolve upstream as that peer.
 - One attempt against one upstream now times out after `-upstream-timeout` (`TSDNSPROXY_UPSTREAM_TIMEOUT`, default `2s`). It was a fixed `10s`, so a silent first upstream used the whole query before the next one was asked. UDP now gets a third of the remaining attempt time, at least 250ms, so TCP fallback still has time under a short deadline.
 - When every upstream fails, the list is asked once more by default. `-upstream-retries` (`TSDNSPROXY_UPSTREAM_RETRIES`, default `1`, at most `5`) sets the number of extra passes. `0` restores one pass.

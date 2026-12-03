@@ -158,7 +158,7 @@ func TestTrustedProxyRequiresUserHeader(t *testing.T) {
 	if call(h, proxyIP+":9", "/api/config").Code != http.StatusForbidden {
 		t.Fatal("proxy without a user header was allowed")
 	}
-	ok := callHeaders(h, proxyIP+":9", "/api/peers", map[string]string{
+	ok := callHeaders(h, proxyIP+":9", "/api/config", map[string]string{
 		"X-User":               "alice@example.com",
 		"X-Name":               "Alice",
 		"X-Groups":             "dns-admins",
