@@ -108,6 +108,17 @@ func walk(x any, f func(map[string]any)) {
 	}
 }
 
+// queryRows keeps the objects that are query log rows.
+func queryRows(objs []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, m := range objs {
+		if _, ok := m["rcode"]; ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // objsWith returns the objects that have a string field equal to one of vals,
 // ignoring a trailing dot.
 func objsWith(objs []map[string]any, vals ...string) []map[string]any {
@@ -165,7 +176,7 @@ func (r *run) uiViewChecks(clients map[string]*tsnet.Server, v4, dns4 string) {
 	r.note("auditor status codes %v; viewer status codes %v", aud.codes, vw.codes)
 
 	// Q1, Q2: identity on query rows, as seen by an auditor.
-	rows := objsWith(aud.objs, aliceName)
+	rows := queryRows(objsWith(aud.objs, aliceName))
 	got := "no query row for " + aliceName
 	pass := false
 	if len(rows) > 0 {
@@ -175,7 +186,7 @@ func (r *run) uiViewChecks(clients map[string]*tsnet.Server, v4, dns4 string) {
 	}
 	r.rec("ui-view", "Q1", "query row from a user-owned node names its node, Tailscale IP and user login",
 		fmt.Sprintf("node %s, ip %s, login %s", aid.node, aid.ip, aid.login), got, pass)
-	rows = objsWith(aud.objs, taggedName)
+	rows = queryRows(objsWith(aud.objs, taggedName))
 	got, pass = "no query row for "+taggedName, false
 	if len(rows) > 0 {
 		row := full(rows[0])
