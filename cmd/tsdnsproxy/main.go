@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -126,7 +127,11 @@ func main() {
 	hostinfo.SetApp("tsdnsproxy")
 
 	cfg, err := config.Parse(os.Args[1:], os.Getenv)
-	if err != nil {
+	switch {
+	case errors.Is(err, config.ErrHelp), errors.Is(err, config.ErrHelpAll):
+		config.Usage(os.Stdout, errors.Is(err, config.ErrHelpAll))
+		return
+	case err != nil:
 		log.Fatal(err)
 	}
 	logLevel, err := config.ParseLogLevel(cfg.LogLevel)

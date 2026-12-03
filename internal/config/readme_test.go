@@ -135,3 +135,33 @@ func TestK8sExamplesUseDocumentedEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestReadmeAdvancedTable checks that the README Advanced table lists exactly
+// the flags -help leaves out.
+func TestReadmeAdvancedTable(t *testing.T) {
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(data), "\n### Advanced flags\n")
+	if !ok {
+		t.Fatal("README has no Advanced flags section")
+	}
+	section, _, _ := strings.Cut(after, "\n## ")
+	listed := map[string]bool{}
+	for _, line := range strings.Split(section, "\n") {
+		if m := readmeRowRE.FindStringSubmatch(line); m != nil {
+			listed[m[1]] = true
+		}
+	}
+	for name := range advancedFlags {
+		if !listed[name] {
+			t.Errorf("-%s is advanced but not in the README Advanced table", name)
+		}
+	}
+	for name := range listed {
+		if !advancedFlags[name] {
+			t.Errorf("-%s is in the README Advanced table but shown by -help", name)
+		}
+	}
+}
