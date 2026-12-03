@@ -17,14 +17,15 @@ func (s *Server) UISnapshot() ui.Snapshot {
 		return ui.Snapshot{}
 	}
 	snap := ui.Snapshot{
-		Version:      s.Version,
-		Image:        s.Image,
-		CapName:      s.capName(),
-		RulesOnly:    s.RulesOnly,
-		HistoryLimit: s.HistoryLimit,
-		Listeners:    s.listenerViews(),
-		Rules:        rulesFromMap(nil, "rules"),
-		Backends:     backendViews(s.BackendMgr),
+		Version:         s.Version,
+		Image:           s.Image,
+		CapName:         s.capName(),
+		RulesOnly:       s.RulesOnly,
+		RefuseUnmatched: s.RefuseUnmatched,
+		HistoryLimit:    s.HistoryLimit,
+		Listeners:       s.listenerViews(),
+		Rules:           rulesFromMap(nil, "rules"),
+		Backends:        backendViews(s.BackendMgr),
 	}
 	if !s.Started.IsZero() {
 		snap.Started = s.Started
@@ -153,6 +154,9 @@ func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode string, add
 		return
 	}
 	zone, action, rewrite, backend, source, translate := describeMatch(s.GrantParser, grants, qname)
+	if zone == "" && action == "default" && s.RefuseUnmatched {
+		action, backend = "refuse", ""
+	}
 	peer := s.peerBrief(addr)
 	if file, _ := s.fileRules(); peer != nil && zone != "" {
 		for _, rule := range displayRules(file, peer.acl, peer.origin, peer.rulesOnly) {

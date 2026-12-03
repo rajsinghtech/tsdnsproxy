@@ -67,6 +67,9 @@ type Server struct {
 	// RulesOnly ignores ACL grants and uses the file alone.
 	Rules     *grants.RulesFile
 	RulesOnly bool
+	// RefuseUnmatched answers REFUSED for a name that matches no rule
+	// instead of forwarding it to the default upstreams.
+	RefuseUnmatched bool
 
 	// QueryTimeout bounds one client query, including upstream dials.
 	// Zero means 10 seconds.
@@ -1066,6 +1069,10 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 
 	domain, grant, found := s.GrantParser.FindBestMatch(queryName, grantConfigs)
 	if !found {
+		if s.RefuseUnmatched {
+			s.Logf("[v] refusing %s: no rule matches", queryName)
+			return refusedResponse(query)
+		}
 		return s.forwardQuery(ctx, query, nil, nil, dnsmessage.Name{}, nil)
 	}
 	if grant.Static != nil {

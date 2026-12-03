@@ -93,6 +93,7 @@ Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
 | `-cap-name` | `TSDNSPROXY_CAP_NAME` | `rajsingh.info/cap/tsdnsproxy` |
 | `-rules-file` | `TSDNSPROXY_RULES_FILE` | empty |
 | `-rules-only` | `TSDNSPROXY_RULES_ONLY` | `false` |
+| `-refuse-unmatched` | `TSDNSPROXY_REFUSE_UNMATCHED` | `false` |
 | `-cache-ttl` | `TSDNSPROXY_CACHE_TTL` | `5m` |
 | `-dns-cache` | `TSDNSPROXY_DNS_CACHE` | `true` |
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
@@ -216,6 +217,16 @@ Whois still runs, and the caller is logged at `debug`. If whois fails, the file 
 The file is checked at startup. A bad file exits the process. `SIGHUP`, or replacing the file, reloads it. A bad reload keeps the previous rules. Rename the file into place so a reader never sees a partial document.
 
 `example-acl.json` is a full ACL sample using `example.com/cap/dns`, `alice@example.com`, and `example.internal`.
+
+### Allow-list only
+
+By default a name that matches no rule is forwarded to the default upstreams. `-refuse-unmatched` answers REFUSED instead, and nothing is sent upstream. The answer is not authoritative and has no records.
+
+Use it when clients on this tailnet should get only the names you list, for example a tailnet you share with people you do not fully trust. Matched rules work as usual, including rules whose `dns` is empty or whose `zone.fallback` uses the default upstreams. With ACL grants, a caller with no grant matches no rule, so every query from it is refused.
+
+ACL grants count as rules. On a tailnet whose policy you do not control, its admins can grant any name and any upstream, so also set `-rules-only` there.
+
+REFUSED is used rather than NXDOMAIN because the name may exist. A client resolver can try its next server, and nothing caches a false negative. Query logs show the action `refuse`.
 
 ### Fields
 
@@ -367,8 +378,8 @@ Each client query that reaches rule matching is counted under the rule that answ
 
 The per-rule metrics have two labels:
 
-- `rule`: the configured key that matched, for example `example.internal` or `*.apps.example.internal`. `default` means no rule matched and the default upstreams answered. `other` collects every rule key after the first `-metrics-rule-limit` distinct keys.
-- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, or `default`.
+- `rule`: the configured key that matched, for example `example.internal` or `*.apps.example.internal`. `default` means no rule matched. `other` collects every rule key after the first `-metrics-rule-limit` distinct keys.
+- `kind`: `forward`, `rewrite`, `authoritative`, `zone`, `static`, `ipnames`, `default`, or `refuse`. `refuse` is an unmatched name answered REFUSED under `-refuse-unmatched`.
 
 Label values are never released. A key seen once keeps its slot until restart, so after a reload that renames rules the new names can land in `other`. Raise `-metrics-rule-limit` if `other` is busy. A rule key normally has one kind, so each metric has about `limit + 8` series, more only when a reload changes a rule's kind.
 
