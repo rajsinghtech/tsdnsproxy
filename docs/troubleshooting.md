@@ -126,7 +126,7 @@ Clients that only ask for A, such as IPv4-only apps or plain `dig`, cannot use t
 
 ## Nothing answers on port 53
 
-- `-listen-addrs tailscale` binds port 53 on the node's first tailnet address, normally the IPv4 `100.x` one. A query to the node's IPv6 tailnet address gets no answer. Add the address to `-listen-addrs` if you need it.
+- `-listen-addrs tailscale` binds port 53 on every tailnet address of the node, IPv4 and IPv6. A custom address in the list is bound as given.
 - The `tailscale` listener runs inside the tsnet node, not on the host network. Publishing port 53 with Docker `-p` does not reach it. Use `0.0.0.0` in `-listen-addrs` for host network clients.
 - The startup log lists the bound addresses: `listening on 100.64.0.53:53 (UDP)` and `(TCP)`.
 - Clients need a grant to the proxy on `udp:53` and `tcp:53`. Large answers set `TC` on UDP and the client retries on TCP, so allow both.

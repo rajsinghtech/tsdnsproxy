@@ -132,7 +132,7 @@ With `-override-dns` empty, the default upstreams are the `nameserver` lines in 
 
 `-state kube:secret-name` stores node state in that Kubernetes Secret. `arn:` selects AWS SSM.
 
-`-listen-addrs` accepts `tailscale`, `0.0.0.0`, `127.0.0.1`, `[::]`, or `host:port`. `svc:dns` and `service:dns` in that list also host a Tailscale Service. Prefer `-service` for that.
+`-listen-addrs` accepts `tailscale` (every tailnet address of the node, IPv4 and IPv6), `0.0.0.0`, `127.0.0.1`, `[::]`, or `host:port`. An address without a port uses 53, and an IPv6 address may be written bare or in brackets. `svc:dns` and `service:dns` in that list also host a Tailscale Service. Prefer `-service` for that.
 
 Listen addresses other than wildcard and loopback are bound with tsnet.
 

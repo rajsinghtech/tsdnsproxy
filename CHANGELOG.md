@@ -35,6 +35,7 @@
 - One invalid rule in a grant object no longer drops the whole object. Only that key is dropped, and the log names it in `dropping invalid grant rule`.
 - An unknown field in a grant, for example `translate_id`, is logged as `ignoring unknown field in grant rule` instead of being ignored silently. In `-rules-file` it is an error, so a misspelled field stops startup or keeps the previous rules on reload: `rule example.internal: unknown field "dnss"`.
 - `dns` or `rewrite` on a CIDR key, which do nothing there, are logged as a warning.
+- `-listen-addrs tailscale` binds every tailnet address of the node, IPv4 and IPv6. It bound only the first one, so a query to the IPv6 tailnet address got no answer. A bare IPv6 address in `-listen-addrs`, such as `fd7a:115c:a1e0::5`, now gets port 53 instead of being used without a port.
 
 ## 1.2.0 - 2026-10-20
 
