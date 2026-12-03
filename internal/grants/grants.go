@@ -1,7 +1,9 @@
 package grants
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -136,21 +138,31 @@ func (p *Parser) ParseGrants(capMap tailcfg.PeerCapMap) ([]GrantConfig, error) {
 
 	for i, raw := range rawMessages {
 		slog.Debug(fmt.Sprintf("parsing grant %d, raw: %s", i, raw))
-		var grant GrantConfig
-		if err := json.Unmarshal([]byte(raw), &grant); err != nil {
-			// Log the error to help with debugging configuration issues
+		var rules map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
 			slog.Warn("failed to unmarshal grant", "index", i, "err", err.Error())
 			slog.Debug("raw grant", "index", i, "raw", string(raw))
-			continue // Skip invalid grants
-		}
-
-		slog.Debug(fmt.Sprintf("parsed grant %d: %d domains", i, len(grant)))
-		if err := p.validateGrant(grant); err != nil {
-			slog.Warn("invalid grant", "index", i, "err", err.Error())
 			continue
 		}
-		slog.Debug("validated grant", "index", i)
-		grantConfigs = append(grantConfigs, grant)
+		grant := make(GrantConfig, len(rules))
+		for key, ruleRaw := range rules {
+			rule, unknown, err := decodeRule(ruleRaw)
+			if err == nil {
+				rule, err = p.validateRule(key, rule)
+			}
+			if err != nil {
+				slog.Warn("dropping invalid grant rule", "index", i, "rule", key, "err", err.Error())
+				continue
+			}
+			if unknown != nil {
+				slog.Warn("ignoring unknown field in grant rule", "index", i, "rule", key, "err", unknown.Error())
+			}
+			grant[key] = rule
+		}
+		slog.Debug(fmt.Sprintf("parsed grant %d: %d domains", i, len(grant)))
+		if len(grant) > 0 {
+			grantConfigs = append(grantConfigs, grant)
+		}
 	}
 
 	return resolveIPNamesConflicts(grantConfigs), nil
@@ -224,121 +236,149 @@ func (p *Parser) domainMatches(queryDomain, grantDomain string) bool {
 	return strings.HasSuffix(queryDomain, "."+grantDomain)
 }
 
-// validateGrant performs basic validation on a grant
+// decodeRule decodes one rule value. unknown is non-nil when the value has a
+// field the schema does not define; the rule is still decoded without it.
+func decodeRule(raw json.RawMessage) (rule DNSGrant, unknown error, err error) {
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return DNSGrant{}, nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var strict DNSGrant
+	if err := dec.Decode(&strict); err != nil {
+		unknown = errors.New(strings.TrimPrefix(err.Error(), "json: "))
+	}
+	return rule, unknown, nil
+}
+
+// validateGrant validates every rule in grant and stores the prepared rules.
+// It returns the first error.
 func (p *Parser) validateGrant(grant GrantConfig) error {
 	for domain, dnsGrant := range grant {
-		if domain == "" {
-			return fmt.Errorf("empty domain in grant")
-		}
-
-		prefix, isPrefix := PrefixKey(domain)
-		if strings.Contains(domain, "/") && !isPrefix {
-			return fmt.Errorf("invalid CIDR %q", domain)
-		}
-		if isPrefix && !prefix.IsValid() {
-			return fmt.Errorf("invalid CIDR %q", domain)
-		}
-		var wildcard bool
-		if !isPrefix {
-			var err error
-			wildcard, _, err = splitRecordKey(domain)
-			if err != nil {
-				return err
-			}
-		}
-
-		hasFilter := len(dnsGrant.AllowIPs) > 0 || len(dnsGrant.DenyIPs) > 0
-		hasTranslate := dnsGrant.TranslateID != nil
-		hasIPNames := dnsGrant.IPNames != nil
-		hasStatic := dnsGrant.Static != nil
-		if hasIPNames && isPrefix {
-			return fmt.Errorf("ipnames cannot use CIDR key %s", domain)
-		}
-		if hasStatic && isPrefix {
-			return fmt.Errorf("static cannot use CIDR key %s", domain)
-		}
-		if err := validateUpstream(NormalizeDomain(domain), dnsGrant, isPrefix); err != nil {
+		prepared, err := p.validateRule(domain, dnsGrant)
+		if err != nil {
 			return err
 		}
-		if dnsGrant.Zone != nil {
-			if isPrefix {
-				return fmt.Errorf("zone cannot use CIDR key %s", domain)
-			}
-			if err := validateZone(NormalizeDomain(domain), dnsGrant); err != nil {
-				return err
-			}
-		}
-		if hasStatic {
-			if !wildcard && dnsGrant.Static.ApexEnabled() {
-				return fmt.Errorf("apex is only valid on a wildcard for %s", domain)
-			}
-			if dnsGrant.Rewrite != "" {
-				return fmt.Errorf("static cannot be combined with rewrite for %s", domain)
-			}
-			if dnsGrant.TranslateID != nil {
-				return fmt.Errorf("static cannot be combined with translateid for %s", domain)
-			}
-			if len(dnsGrant.DNS) > 0 {
-				return fmt.Errorf("static cannot be combined with dns for %s", domain)
-			}
-			if hasIPNames {
-				return fmt.Errorf("static cannot be combined with ipnames for %s", domain)
-			}
-			if err := dnsGrant.Static.prepare(); err != nil {
-				return fmt.Errorf("static %s: %w", domain, err)
-			}
-			grant[domain] = dnsGrant
-		}
-		if wildcard && !hasStatic {
-			return fmt.Errorf("wildcard %s requires static", NormalizeDomain(domain))
-		}
-		if isPrefix {
-			if !hasFilter && !hasTranslate && !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
-				return fmt.Errorf("empty grant for %s", domain)
-			}
-		} else if !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
-			return fmt.Errorf("empty grant for %s", domain)
-		}
-		if hasIPNames {
-			if err := validateIPNamesZone(domain); err != nil {
-				return err
-			}
-			if dnsGrant.Rewrite != "" {
-				return fmt.Errorf("ipnames cannot be combined with rewrite for %s", domain)
-			}
-			if dnsGrant.TranslateID != nil {
-				return fmt.Errorf("ipnames cannot be combined with translateid for %s", domain)
-			}
-			if len(dnsGrant.DNS) > 0 {
-				slog.Warn("dns servers on an ipnames zone are ignored", "zone", domain)
-			}
-			if err := dnsGrant.IPNames.prepare(); err != nil {
-				return fmt.Errorf("ipnames %s: %w", domain, err)
-			}
-			grant[domain] = dnsGrant
-		}
+		grant[domain] = prepared
+	}
+	return nil
+}
 
-		// Validate DNS server addresses. bare, direct://, and tailnet:// are allowed.
-		for _, server := range dnsGrant.DNS {
-			if server == "" {
-				return fmt.Errorf("empty DNS server in grant for %s", domain)
-			}
-			if _, err := backend.ParseEndpoint(server, backend.DialDirect); err != nil {
-				return fmt.Errorf("dns server %q for %s: %w", server, domain, err)
-			}
-		}
+// validateRule checks one rule and returns it with static and ipnames
+// settings prepared.
+func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error) {
+	if domain == "" {
+		return DNSGrant{}, fmt.Errorf("empty domain in grant")
+	}
 
-		if _, err := dnsGrant.IPPolicy(); err != nil {
-			return fmt.Errorf("grant %s: %w", domain, err)
-		}
-
-		// Negative values select forwarding. Only a non-negative site id is bounded.
-		if id, ok := dnsGrant.ExplicitTranslateID(); ok && id > MaxTranslateID {
-			return fmt.Errorf("translateid %d for %s is outside 0-%d", id, domain, MaxTranslateID)
+	prefix, isPrefix := PrefixKey(domain)
+	if strings.Contains(domain, "/") && !isPrefix {
+		return DNSGrant{}, fmt.Errorf("invalid CIDR %q", domain)
+	}
+	if isPrefix && !prefix.IsValid() {
+		return DNSGrant{}, fmt.Errorf("invalid CIDR %q", domain)
+	}
+	var wildcard bool
+	if !isPrefix {
+		var err error
+		wildcard, _, err = splitRecordKey(domain)
+		if err != nil {
+			return DNSGrant{}, err
 		}
 	}
 
-	return nil
+	hasFilter := len(dnsGrant.AllowIPs) > 0 || len(dnsGrant.DenyIPs) > 0
+	hasTranslate := dnsGrant.TranslateID != nil
+	hasIPNames := dnsGrant.IPNames != nil
+	hasStatic := dnsGrant.Static != nil
+	if hasIPNames && isPrefix {
+		return DNSGrant{}, fmt.Errorf("ipnames cannot use CIDR key %s", domain)
+	}
+	if hasStatic && isPrefix {
+		return DNSGrant{}, fmt.Errorf("static cannot use CIDR key %s", domain)
+	}
+	if err := validateUpstream(NormalizeDomain(domain), dnsGrant, isPrefix); err != nil {
+		return DNSGrant{}, err
+	}
+	if dnsGrant.Zone != nil {
+		if isPrefix {
+			return DNSGrant{}, fmt.Errorf("zone cannot use CIDR key %s", domain)
+		}
+		if err := validateZone(NormalizeDomain(domain), dnsGrant); err != nil {
+			return DNSGrant{}, err
+		}
+	}
+	if hasStatic {
+		if !wildcard && dnsGrant.Static.ApexEnabled() {
+			return DNSGrant{}, fmt.Errorf("apex is only valid on a wildcard for %s", domain)
+		}
+		if dnsGrant.Rewrite != "" {
+			return DNSGrant{}, fmt.Errorf("static cannot be combined with rewrite for %s", domain)
+		}
+		if dnsGrant.TranslateID != nil {
+			return DNSGrant{}, fmt.Errorf("static cannot be combined with translateid for %s", domain)
+		}
+		if len(dnsGrant.DNS) > 0 {
+			return DNSGrant{}, fmt.Errorf("static cannot be combined with dns for %s", domain)
+		}
+		if hasIPNames {
+			return DNSGrant{}, fmt.Errorf("static cannot be combined with ipnames for %s", domain)
+		}
+		if err := dnsGrant.Static.prepare(); err != nil {
+			return DNSGrant{}, fmt.Errorf("static %s: %w", domain, err)
+		}
+	}
+	if wildcard && !hasStatic {
+		return DNSGrant{}, fmt.Errorf("wildcard %s requires static", NormalizeDomain(domain))
+	}
+	if isPrefix && (len(dnsGrant.DNS) > 0 || dnsGrant.Rewrite != "") {
+		slog.Warn("dns and rewrite do nothing on a CIDR key", "rule", domain)
+	}
+	if isPrefix {
+		if !hasFilter && !hasTranslate && !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
+			return DNSGrant{}, fmt.Errorf("empty grant for %s", domain)
+		}
+	} else if !hasIPNames && !hasStatic && len(dnsGrant.DNS) == 0 && dnsGrant.Rewrite == "" {
+		return DNSGrant{}, fmt.Errorf("empty grant for %s", domain)
+	}
+	if hasIPNames {
+		if err := validateIPNamesZone(domain); err != nil {
+			return DNSGrant{}, err
+		}
+		if dnsGrant.Rewrite != "" {
+			return DNSGrant{}, fmt.Errorf("ipnames cannot be combined with rewrite for %s", domain)
+		}
+		if dnsGrant.TranslateID != nil {
+			return DNSGrant{}, fmt.Errorf("ipnames cannot be combined with translateid for %s", domain)
+		}
+		if len(dnsGrant.DNS) > 0 {
+			slog.Warn("dns servers on an ipnames zone are ignored", "zone", domain)
+		}
+		if err := dnsGrant.IPNames.prepare(); err != nil {
+			return DNSGrant{}, fmt.Errorf("ipnames %s: %w", domain, err)
+		}
+	}
+
+	// Validate DNS server addresses. bare, direct://, and tailnet:// are allowed.
+	for _, server := range dnsGrant.DNS {
+		if server == "" {
+			return DNSGrant{}, fmt.Errorf("empty DNS server in grant for %s", domain)
+		}
+		if _, err := backend.ParseEndpoint(server, backend.DialDirect); err != nil {
+			return DNSGrant{}, fmt.Errorf("dns server %q for %s: %w", server, domain, err)
+		}
+	}
+
+	if _, err := dnsGrant.IPPolicy(); err != nil {
+		return DNSGrant{}, fmt.Errorf("grant %s: %w", domain, err)
+	}
+
+	// Negative values select forwarding. Only a non-negative site id is bounded.
+	if id, ok := dnsGrant.ExplicitTranslateID(); ok && id > MaxTranslateID {
+		return DNSGrant{}, fmt.Errorf("translateid %d for %s is outside 0-%d", id, domain, MaxTranslateID)
+	}
+
+	return dnsGrant, nil
 }
 
 // RewriteDomain applies domain rewrite to a query name

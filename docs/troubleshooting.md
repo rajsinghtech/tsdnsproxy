@@ -68,10 +68,10 @@ Check:
 
 The capability arrives, but its rules are missing.
 
-- **Bad JSON or a wrong type**, for example `"translateid": "1"`. The log shows `"msg":"failed to unmarshal grant"` with an `index`.
-- **An invalid rule.** The log shows `"msg":"invalid grant"` with the reason, for example `static cannot be combined with translateid for app.example.internal` or `translateid 70000 for example.internal is outside 0-65535`.
-- In both cases the whole grant object is dropped, not only the bad key. One bad key in a grant hides every other key in the same object. Split unrelated zones into separate grant objects if you want them to fail independently.
-- **Misspelled field names are ignored.** Field matching is case insensitive (`translateID` works), but `translate_id` or `allow_ips` is silently dropped. A rule with `dns` and a misspelled `translateid` becomes a plain forwarding rule with no translation.
+- **A grant value that is not a JSON object.** The log shows `"msg":"failed to unmarshal grant"` with an `index`, and that grant object is dropped.
+- **A bad rule.** A wrong type, for example `"translateid": "1"`, or an invalid rule, for example `static cannot be combined with translateid for app.example.internal` or `translateid 70000 for example.internal is outside 0-65535`. The log shows `"msg":"dropping invalid grant rule"` with the `rule` key and the reason. Only that key is dropped. The other keys in the same grant object still apply.
+- **A misspelled field name.** Field matching is case insensitive (`translateID` works), but `translate_id` or `allow_ips` is not a field. The log shows `"msg":"ignoring unknown field in grant rule"` with the `rule` key, and the rule is used without that field. A rule with `dns` and a misspelled `translateid` becomes a plain forwarding rule with no translation.
+- **`dns` or `rewrite` on a CIDR key.** They do nothing there. The log shows `"msg":"dns and rewrite do nothing on a CIDR key"`. Put them on the domain rule.
 - **Conflicting `ipnames` zones.** Two grants that define the same `ipnames` zone with different settings log `"msg":"dropping ipnames zone with conflicting settings"`, and that zone is dropped for the client.
 - **A CIDR key with no translating domain rule.** CIDR keys only change the site for a domain rule with `translateid` 1 through 65535 or a `zone` rule. See [CIDR keys](4via6.md#cidr-keys).
 
@@ -156,6 +156,7 @@ Restarting the proxy clears all of them. Clients and MagicDNS also cache answers
 ## Rules file problems
 
 - A bad file at startup stops the process with `rules file: ...`.
+- A field the schema does not define is an error in the rules file, not a warning: `rule example.internal: unknown field "dnss"`.
 - A bad edit later keeps the previous rules and logs `"msg":"rules reload failed"` once per distinct error.
 - A successful reload logs `"msg":"reloaded rules"`. The file is checked every 2 seconds, and `SIGHUP` reloads it at once.
 - `-rules-only` without `-rules-file` stops the process at startup.

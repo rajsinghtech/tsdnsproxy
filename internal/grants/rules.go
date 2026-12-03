@@ -40,9 +40,23 @@ func ParseRules(data []byte) (GrantConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse rules: %w", err)
 	}
-	var cfg GrantConfig
-	if err := json.Unmarshal(standardized, &cfg); err != nil {
+	var raws map[string]json.RawMessage
+	if err := json.Unmarshal(standardized, &raws); err != nil {
 		return nil, fmt.Errorf("parse rules: %w", err)
+	}
+	var cfg GrantConfig
+	if raws != nil {
+		cfg = make(GrantConfig, len(raws))
+	}
+	for key, raw := range raws {
+		rule, unknown, err := decodeRule(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse rules: rule %s: %w", key, err)
+		}
+		if unknown != nil {
+			return nil, fmt.Errorf("rule %s: %w", key, unknown)
+		}
+		cfg[key] = rule
 	}
 	cfg, err = normalizeRules(cfg)
 	if err != nil {

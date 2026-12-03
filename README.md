@@ -225,6 +225,8 @@ The capability name is logged at startup as `grant capability`. After the tailne
 
 A rules file is one JSON or HuJSON object with the same shape as a single grant value. HuJSON allows comments and trailing commas. It applies to every client.
 
+A rules file with an invalid rule, or with a field the schema does not define, is rejected as a whole. In a grant, an invalid rule is dropped and logged, and the other keys in the same grant object still apply. An unknown field in a grant is logged and ignored. `dns` and `rewrite` on a CIDR key do nothing and are logged.
+
 ```bash
 tsdnsproxy -auth-key tskey-auth-REPLACE-ME -rules-file /etc/tsdnsproxy/rules.json
 ```
