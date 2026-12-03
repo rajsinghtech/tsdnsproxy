@@ -154,19 +154,21 @@ func TestDocsAuthoritativeDetails(t *testing.T) {
 		return `{"example.internal": {"dns": ["` + up + `"], "translateid": 1, "allowips": ["10.0.0.0/8"]}}`
 	})
 	multi := docsQuery(t, s, "multi.example.internal.", dnsmessage.TypeAAAA)
-	wantAnswers(t, multi, dnsmessage.RCodeSuccess, "fd7a:115c:a1e0:b1a:0:1:a01:203")
-	if ttl := multi.Answers[0].Header.TTL; ttl != 300 {
-		t.Fatalf("ttl = %d, want 300", ttl)
+	wantAnswers(t, multi, dnsmessage.RCodeSuccess, "fd7a:115c:a1e0:b1a:0:1:a01:203", "fd7a:115c:a1e0:b1a:0:1:a01:204")
+	if ttl := multi.Answers[0].Header.TTL; ttl != 60 {
+		t.Fatalf("ttl = %d, want the upstream 60", ttl)
 	}
-	wantAnswers(t, docsQuery(t, s, "missing.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeServerFailure)
-	wantAnswers(t, docsQuery(t, s, "v6only.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeServerFailure)
+	wantAnswers(t, docsQuery(t, s, "missing.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeNameError)
+	wantAnswers(t, docsQuery(t, s, "missing.example.internal.", dnsmessage.TypeA), dnsmessage.RCodeNameError)
+	wantAnswers(t, docsQuery(t, s, "v6only.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeSuccess)
 	wantAnswers(t, docsQuery(t, s, "nas.example.internal.", dnsmessage.TypeMX), dnsmessage.RCodeSuccess)
 
 	zero := docsServer(t, func(up string) string {
 		return `{"example.internal": {"dns": ["` + up + `"], "translateid": 0}}`
 	})
-	wantAnswers(t, docsQuery(t, zero, "multi.example.internal.", dnsmessage.TypeA), dnsmessage.RCodeSuccess, "10.1.2.3")
-	wantAnswers(t, docsQuery(t, zero, "nas.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeServerFailure)
+	wantAnswers(t, docsQuery(t, zero, "multi.example.internal.", dnsmessage.TypeA), dnsmessage.RCodeSuccess, "10.1.2.3", "10.1.2.4")
+	wantAnswers(t, docsQuery(t, zero, "nas.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeSuccess)
+	wantAnswers(t, docsQuery(t, zero, "missing.example.internal.", dnsmessage.TypeA), dnsmessage.RCodeNameError)
 	wantAnswers(t, docsQuery(t, zero, "v6only.example.internal.", dnsmessage.TypeAAAA), dnsmessage.RCodeSuccess, "2001:db8::5")
 }
 
