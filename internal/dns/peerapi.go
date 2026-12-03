@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
 	"tailscale.com/ipn/ipnlocal"
 
 	_ "unsafe" // for go:linkname
@@ -72,7 +73,7 @@ func (s *Server) ServePeerDNS(h ipnlocal.PeerAPIHandler, w http.ResponseWriter, 
 		return
 	}
 	s.ensureRuntime()
-	query, publicErr := readDOH(r, s.maxMessage())
+	query, publicErr := readDOH(r, constants.DNSMaxMessageSize)
 	if publicErr != "" {
 		http.Error(w, publicErr, http.StatusBadRequest)
 		return

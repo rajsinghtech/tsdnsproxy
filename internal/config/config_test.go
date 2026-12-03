@@ -35,7 +35,7 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.UILocalAddr != "" || cfg.UITrustedProxyCIDRs != nil {
 		t.Fatalf("local ui defaults %+v", cfg)
 	}
-	if cfg.MetricsRuleLimit != 100 || cfg.MetricsCallerWindow != 5*time.Minute {
+	if cfg.MetricsRuleLimit != 100 {
 		t.Fatalf("metrics defaults %+v", cfg)
 	}
 	if cfg.UpstreamTimeout != 2*time.Second || cfg.UpstreamRetries != 1 {
@@ -75,8 +75,6 @@ func TestParseEnvAndFlags(t *testing.T) {
 		"TSDNSPROXY_RATE_LIMIT":     "10",
 		"TSDNSPROXY_DIAL":           "direct",
 		"TSDNSPROXY_LOG_QUERIES":    "true",
-
-		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
 	cfg, err := parse([]string{"-hostname", "dns", "-max-inflight", "8", "-metrics-rule-limit", "20"}, func(k string) string {
 		return env[k]
@@ -90,7 +88,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 	if cfg.LogLevel != "debug" || !cfg.LogQueries || cfg.PeerCacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.MetricsRuleLimit != 20 || cfg.MetricsCallerWindow != time.Minute {
+	if cfg.MetricsRuleLimit != 20 {
 		t.Fatalf("metrics %+v", cfg)
 	}
 }
@@ -100,7 +98,7 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-peer-cache-ttl", "0"},
 		{"-query-timeout", "10s"},
 		{"-max-inflight", "0"},
-		{"-max-message-bytes", "11"},
+		{"-max-message-bytes", "512"},
 		{"-max-udp-bytes", "100"},
 		{"-rate-limit", "-1"},
 		{"-rate-burst", "0"},
@@ -123,7 +121,7 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-ui-trusted-proxy-cidrs", "not-a-cidr"},
 		{"-ui-trusted-proxy-cidrs", "10.0.0.0/99"},
 		{"-metrics-rule-limit", "0"},
-		{"-metrics-caller-window", "0"},
+		{"-metrics-caller-window", "1m"},
 		{"-upstream-timeout", "10ms"},
 		{"-upstream-timeout", "1m"},
 		{"-upstream-retries", "-1"},

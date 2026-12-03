@@ -75,8 +75,6 @@ type Server struct {
 	MaxUDP int
 	// MaxInflight is the worker pool size. Zero means the built-in default.
 	MaxInflight int
-	// MaxMessage is the largest accepted query. Zero means 65535.
-	MaxMessage int
 	// RatePerSec is the per-client query rate. Zero disables the limit.
 	RatePerSec float64
 	// RateBurst is the per-client burst size.
@@ -347,7 +345,7 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) error {
 			continue
 		}
 
-		if n < 12 || n > s.maxMessage() {
+		if n < 12 || n > constants.DNSMaxMessageSize {
 			s.Logf("[v] invalid DNS message size %d from %s", n, addr)
 			continue
 		}
@@ -535,13 +533,6 @@ func (s *Server) ensureRuntime() {
 			s.answers.staleWait = constants.DefaultServeStaleClientTimeout
 		}
 	})
-}
-
-func (s *Server) maxMessage() int {
-	if s != nil && s.MaxMessage > 0 {
-		return s.MaxMessage
-	}
-	return constants.DNSMaxMessageSize
 }
 
 func (s *Server) trackListener() {
@@ -1472,7 +1463,7 @@ func (s *Server) handleTCPConnection(ctx context.Context, conn net.Conn, via str
 			return
 		}
 
-		if length == 0 || int(length) > s.maxMessage() {
+		if length == 0 || int(length) > constants.DNSMaxMessageSize {
 			s.Logf("invalid message length %d from %s", length, conn.RemoteAddr())
 			return
 		}
