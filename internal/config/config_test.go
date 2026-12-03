@@ -11,7 +11,7 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Hostname != "tsdnsproxy" || cfg.Dial != "tailnet" || cfg.LogLevel != "info" {
+	if cfg.Hostname != "tsdnsproxy" || cfg.Dial != "tailnet" || cfg.LogLevel != "info" || cfg.LogQueries {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.CacheTTL != 5*time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
@@ -42,11 +42,12 @@ func TestParseDefaults(t *testing.T) {
 
 func TestParseEnvAndFlags(t *testing.T) {
 	env := map[string]string{
-		"TS_AUTHKEY":            "tskey-auth-example",
-		"TSDNSPROXY_LOG_LEVEL":  "debug",
-		"TSDNSPROXY_CACHE_TTL":  "1m",
-		"TSDNSPROXY_RATE_LIMIT": "10",
-		"TSDNSPROXY_DIAL":       "direct",
+		"TS_AUTHKEY":             "tskey-auth-example",
+		"TSDNSPROXY_LOG_LEVEL":   "debug",
+		"TSDNSPROXY_CACHE_TTL":   "1m",
+		"TSDNSPROXY_RATE_LIMIT":  "10",
+		"TSDNSPROXY_DIAL":        "direct",
+		"TSDNSPROXY_LOG_QUERIES": "true",
 
 		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
@@ -59,7 +60,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 	if cfg.AuthKey != "tskey-auth-example" || cfg.Hostname != "dns" || cfg.Dial != "tailnet" || !cfg.DialSet {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.LogLevel != "debug" || cfg.CacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
+	if cfg.LogLevel != "debug" || !cfg.LogQueries || cfg.CacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.MetricsRuleLimit != 20 || cfg.MetricsCallerWindow != time.Minute {

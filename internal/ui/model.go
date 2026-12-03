@@ -137,6 +137,7 @@ type Query struct {
 	TranslateID *int      `json:"translate_id,omitempty"`
 	Action      string    `json:"action"`
 	Backend     string    `json:"backend"`
+	Upstream    string    `json:"upstream,omitempty"`
 	RCode       string    `json:"rcode"`
 	LatencyMS   int64     `json:"latency_ms"`
 	Cache       string    `json:"cache"`
@@ -165,6 +166,8 @@ type Viewer struct {
 	// GrantedCap is the capability that granted this viewer access.
 	// It is empty for a trusted-proxy viewer and when no capability matched.
 	GrantedCap string `json:"granted_cap,omitempty"`
+	// cidr is set when the TCP peer is in TrustedProxyCIDRs.
+	cidr bool
 }
 
 // Tally is a count of queries, including how many were refused.
@@ -175,14 +178,30 @@ type Tally struct {
 }
 
 // Lookup is the dry-run result for one name, type, and peer.
+//
+// Scope is "self" when the viewer may only ask about its own address and
+// "any" when it may name another peer.
+// Origin is where the peer's rules came from: grant, rules, or default.
+// Action is forward, rewrite, 4via6, static, ipnames, zone, or default.
+// Cache is hit, miss, or off for the answer cache entry this peer would use.
+// Upstreams lists the servers that answered when Forwarded is true.
 type Lookup struct {
 	Name      string   `json:"name"`
 	Type      string   `json:"type"`
 	Peer      string   `json:"peer"`
+	Scope     string   `json:"scope"`
 	Identity  string   `json:"identity"`
+	Node      string   `json:"node,omitempty"`
+	User      string   `json:"user,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Origin    string   `json:"origin,omitempty"`
 	Matched   bool     `json:"matched"`
 	Rule      *Rule    `json:"rule,omitempty"`
+	Action    string   `json:"action,omitempty"`
+	RewriteTo string   `json:"rewrite_to,omitempty"`
+	Cache     string   `json:"cache,omitempty"`
 	Forwarded bool     `json:"forwarded"`
+	Upstreams []string `json:"upstreams,omitempty"`
 	RCode     string   `json:"rcode,omitempty"`
 	Answers   []string `json:"answers,omitempty"`
 	Error     string   `json:"error,omitempty"`

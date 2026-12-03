@@ -277,11 +277,12 @@ async function renderQueries() {
     q.zone || "",
     q.action || "",
     q.cache || "",
+    q.upstream || "",
     q.rcode,
     q.latency_ms + " ms",
     q.path
   ]);
-  box.appendChild(table(["Time", "Peer", "User", "Name", "Type", "Zone", "Action", "Cache", "Rcode", "Latency", "Path"], rows));
+  box.appendChild(table(["Time", "Peer", "User", "Name", "Type", "Zone", "Action", "Cache", "Upstream", "Rcode", "Latency", "Path"], rows));
 }
 
 function labeled(label, id, value) {
@@ -347,7 +348,7 @@ function renderLookup() {
     type.appendChild(o);
   });
   form.appendChild(type);
-  form.appendChild(field("peer", "Peer IP", "100.64.0.2"));
+  form.appendChild(field("peer", "Peer IP", "your address"));
   const forward = document.createElement("label");
   const box = document.createElement("input");
   box.type = "checkbox";
@@ -370,10 +371,22 @@ function renderLookup() {
     clear(out);
     try {
       const data = await getJSON("/api/lookup?" + params.toString());
+      if (data.scope === "self") out.appendChild(el("p", "Showing your own address. Another peer needs the audit capability or group.", "muted"));
       out.appendChild(el("p", data.matched ? "Matched " + (data.rule ? data.rule.domain : "") + " from " + (data.rule ? data.rule.source : "") : "No rule matched."));
+      out.appendChild(table(["Peer", "Node", "User", "Tags", "Rules from", "Action", "Rewrite to", "Cache"], [[
+        data.peer || "",
+        data.node || "",
+        data.user || "",
+        (data.tags || []).join(", "),
+        data.origin || "",
+        data.action || "",
+        data.rewrite_to || "",
+        data.cache || ""
+      ]]));
       if (data.rule) out.appendChild(table(["Domain", "Source", "Policy", "Backends"], [ruleCells(data.rule)]));
       if (data.forwarded) {
         out.appendChild(el("p", "Upstream result: " + (data.rcode || "") + (data.error ? " " + data.error : "")));
+        if ((data.upstreams || []).length) out.appendChild(el("p", "Answered by " + data.upstreams.join(", ")));
         (data.answers || []).forEach((a) => out.appendChild(el("div", a, "mono")));
       } else {
         out.appendChild(el("p", "No upstream query was sent.", "muted"));

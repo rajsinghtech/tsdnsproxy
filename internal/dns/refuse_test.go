@@ -171,8 +171,15 @@ func TestRefuseUnmatchedLookupAndLog(t *testing.T) {
 	if !ok {
 		t.Fatal("no rules")
 	}
-	server.emitQuery(time.Now(), "udp", "www.example.com.", "A", "REFUSED", "192.0.2.10", []grants.GrantConfig{file}, "miss")
-	server.emitQuery(time.Now(), "udp", "nas.example.internal.", "A", "NOERROR", "192.0.2.10", []grants.GrantConfig{file}, "miss")
+	facts := func(name string) func() queryFacts {
+		return func() queryFacts {
+			f := server.describeQuery("192.0.2.10", name, []grants.GrantConfig{file})
+			f.cache = "miss"
+			return f
+		}
+	}
+	server.emitQuery(time.Now(), "udp", "www.example.com.", "A", "REFUSED", "192.0.2.10", facts("www.example.com."))
+	server.emitQuery(time.Now(), "udp", "nas.example.internal.", "A", "NOERROR", "192.0.2.10", facts("nas.example.internal."))
 	if len(got) != 2 {
 		t.Fatalf("queries = %d", len(got))
 	}

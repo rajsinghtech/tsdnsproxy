@@ -113,6 +113,7 @@ Flags and environment variables. Durations use Go syntax (`10s`, `5m`).
 | `-ui-audit-groups` | `TSDNSPROXY_UI_AUDIT_GROUPS` | empty |
 | `-http-addr` | `TSDNSPROXY_HTTP_ADDR` | `:8080` |
 | `-log-level` | `TSDNSPROXY_LOG_LEVEL` | `info` |
+| `-log-queries` | `TSDNSPROXY_LOG_QUERIES` | `false` |
 | `-query-timeout` | `TSDNSPROXY_QUERY_TIMEOUT` | `10s` |
 | `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
 | `-max-message-bytes` | `TSDNSPROXY_MAX_MESSAGE_BYTES` | `65535` |
@@ -182,9 +183,19 @@ A trusted-CIDR viewer is not a tailnet node, so `-ui-cap` and `-ui-audit-cap` do
 
 Peers, Queries, and Access show the viewer. A proxied viewer is marked `via proxy`, and the process logs that login.
 
-`-ui-history` is how many recent queries are kept in memory. `0` disables the log. The log records the peer, the question, the matched rule, the action, the rcode, and whether the answer cache hit. It does not record auth keys. Text matching `tskey-` is replaced with `tskey-redacted`.
+`-ui-history` is how many recent queries are kept in memory. `0` disables the log. The log records the peer, the question, the matched rule, the action, the upstream that answered, the rcode, and whether the answer cache hit. It does not record auth keys. Text matching `tskey-` is replaced with `tskey-redacted`.
 
-Lookup shows the matching rule for a name, type, and peer address. It does not query an upstream server unless **Resolve upstream** is checked (`forward=1` on `/api/lookup`).
+Lookup explains how a name resolves for a peer address: the peer's node, user, and tags, where its rules came from (`grant`, `rules`, or `default`), the matched rule, the action (`forward`, `rewrite`, `4via6`, `static`, `ipnames`, `zone`, or `default`), the rewritten name, and whether the answer cache holds an entry for that peer. It does not query an upstream server unless **Resolve upstream** is checked (`forward=1` on `/api/lookup`). Then it also shows the rcode, the answers, and which upstream answered. A dry run does not fill the cache or count a hit.
+
+Lookup only explains the viewer's own address unless the viewer passes an audit rule the operator set on purpose:
+
+- a direct tailnet viewer holding `-ui-audit-cap`,
+- a user behind a `-ui-trusted-proxy-tags` proxy who is in `-ui-audit-groups`,
+- a user behind a `-ui-trusted-proxy-cidrs` proxy who passes the audit groups. An empty group list allows that user, as on Peers and Queries.
+
+Everyone else gets `"scope": "self"`. A direct viewer's `peer` defaults to its connecting address, and any other address is refused with 403. A proxied viewer has no DNS address of its own, so `peer` must be empty. An empty `-ui-audit-cap` that falls back to `-ui-cap` is not enough, so an arbitrary tailnet peer cannot read another caller's rules or send upstream queries as that caller.
+
+`-log-queries` writes one JSON line per query at `info`. Without it the line is `debug`. Failures are `warn` either way. With `-log-queries`, or at `-log-level debug`, the line carries `node`, `user`, `tags`, `origin`, `zone`, `source`, `action`, `rewrite`, `translate_id`, `backend` (the configured servers), `cache` (`hit`, `miss`, or `off`), and `upstream` (the server that answered). These lines include user logins, so they are off by default.
 
 `TSDNSPROXY_IMAGE` is optional text shown as the image name. It is not a credential.
 

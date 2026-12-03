@@ -240,7 +240,8 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.allow(w, r, false); !ok {
+	viewer, ok := s.allow(w, r, false)
+	if !ok {
 		return
 	}
 	if s.Lookup == nil {
@@ -265,6 +266,19 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "peer is too long", http.StatusBadRequest)
 		return
 	}
+	self := viewerAddr(r, viewer)
+	scope := "self"
+	if s.explainAny(r) {
+		scope = "any"
+	} else {
+		if peer == "" {
+			peer = self
+		}
+		if !sameAddr(peer, self) {
+			http.Error(w, "lookup for another peer requires the audit capability or group", http.StatusForbidden)
+			return
+		}
+	}
 	forward := r.URL.Query().Get("forward") == "1" || strings.EqualFold(r.URL.Query().Get("forward"), "true")
 	result, err := s.Lookup(r.Context(), LookupRequest{
 		Name:    name,
@@ -275,7 +289,54 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 	if err != nil && result.Error == "" {
 		result.Error = Redact(err.Error())
 	}
+	result.Scope = scope
 	writeJSON(w, result)
+}
+
+// explainAny reports whether the viewer may explain answers for any peer.
+// That needs an audit rule the operator configured on purpose: a trusted-CIDR
+// viewer that passes the audit groups, a trusted-tag proxy user in
+// AuditGroups, or a direct tailnet viewer holding AuditCap. An empty audit
+// rule falling back to the view rule is not enough, so an arbitrary tailnet
+// peer cannot read another caller's rules through Lookup.
+func (s *Server) explainAny(r *http.Request) bool {
+	v, err := s.authorizeQuiet(r, true)
+	if err != nil {
+		return false
+	}
+	switch {
+	case v.cidr:
+		return true
+	case v.ViaProxy:
+		return len(s.AuditGroups) > 0
+	default:
+		return s.AuditCap != "" && v.GrantedCap == s.AuditCap
+	}
+}
+
+// viewerAddr is the DNS client address a direct viewer connects from.
+// A proxied viewer has none, because the TCP peer is the proxy.
+func viewerAddr(r *http.Request, v Viewer) string {
+	if v.ViaProxy {
+		return ""
+	}
+	addr, ok := parseIP(remoteIP(r))
+	if !ok {
+		return ""
+	}
+	return addr.String()
+}
+
+func sameAddr(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	pa, ok := parseIP(a)
+	if !ok {
+		return false
+	}
+	pb, ok := parseIP(b)
+	return ok && pa == pb
 }
 
 func (s *Server) allow(w http.ResponseWriter, r *http.Request, audit bool) (Viewer, bool) {
@@ -288,8 +349,21 @@ func (s *Server) allow(w http.ResponseWriter, r *http.Request, audit bool) (View
 }
 
 func (s *Server) authorize(r *http.Request, audit bool) (Viewer, error) {
+	return s.check(r, audit, false)
+}
+
+// authorizeQuiet is authorize without the proxied-viewer log line.
+func (s *Server) authorizeQuiet(r *http.Request, audit bool) (Viewer, error) {
+	return s.check(r, audit, true)
+}
+
+func (s *Server) check(r *http.Request, audit, quiet bool) (Viewer, error) {
 	if s == nil {
 		return Viewer{}, errors.New("no identity")
+	}
+	logProxy := s.logProxy
+	if quiet {
+		logProxy = func(Viewer, bool) {}
 	}
 	ip := remoteIP(r)
 	if ip == "" {
@@ -298,13 +372,14 @@ func (s *Server) authorize(r *http.Request, audit bool) (Viewer, error) {
 	if addr, ok := parseIP(ip); ok && prefixContains(s.TrustedProxyCIDRs, addr) {
 		parsed, perr := s.forwardedViewer(r)
 		parsed.ViaProxy = true
+		parsed.cidr = true
 		if perr != nil {
-			s.logProxy(parsed, false)
+			logProxy(parsed, false)
 			return Viewer{}, perr
 		}
 		// A CIDR proxy is not a tailnet node, so capability checks do not apply.
 		// Group lists still do. An empty group list allows the forwarded user.
-		return s.finishAuth(parsed, nil, audit, true)
+		return s.finishAuth(parsed, nil, audit, true, logProxy)
 	}
 	if isLocal(r.Context()) {
 		return Viewer{}, errors.New("local listener outside trusted cidrs")
@@ -323,24 +398,24 @@ func (s *Server) authorize(r *http.Request, audit bool) (Viewer, error) {
 		parsed.Node = caller.Node
 		parsed.ViaProxy = true
 		if perr != nil {
-			s.logProxy(parsed, false)
+			logProxy(parsed, false)
 			return Viewer{}, perr
 		}
 		viewer = parsed
 	} else {
 		viewer = Viewer{Login: caller.Login, Name: caller.Name, Node: caller.Node}
 	}
-	return s.finishAuth(viewer, caller, audit, trusted)
+	return s.finishAuth(viewer, caller, audit, trusted, logProxy)
 }
 
-func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool) (Viewer, error) {
+func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool, logProxy func(Viewer, bool)) (Viewer, error) {
 	capName := s.ViewCap
 	if audit && s.AuditCap != "" {
 		capName = s.AuditCap
 	}
 	if caller != nil && capName != "" && !hasCap(caller.Caps, capName) {
 		if proxied {
-			s.logProxy(viewer, false)
+			logProxy(viewer, false)
 		}
 		return Viewer{}, errors.New("missing capability")
 	}
@@ -351,7 +426,7 @@ func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool) 
 	if len(groups) > 0 {
 		if proxied {
 			if !hasAny(viewer.Groups, groups) {
-				s.logProxy(viewer, false)
+				logProxy(viewer, false)
 				return Viewer{}, errors.New("missing group")
 			}
 		} else if capName == "" {
@@ -364,7 +439,7 @@ func (s *Server) finishAuth(viewer Viewer, caller *Caller, audit, proxied bool) 
 		viewer.GrantedCap = capName
 	}
 	if proxied {
-		s.logProxy(viewer, true)
+		logProxy(viewer, true)
 	}
 	return viewer, nil
 }

@@ -95,6 +95,9 @@ type Server struct {
 
 	// OnQuery receives a redacted record of each answered question. It may be nil.
 	OnQuery func(ui.Query)
+	// LogQueries writes each query line at info with the caller identity,
+	// matched rule, action, cache state, and upstream that answered.
+	LogQueries bool
 	// Version and Image are shown on the status site.
 	Version string
 	Image   string
@@ -654,25 +657,34 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	var err error
 	var grantCfgs []grants.GrantConfig
 	var match *ruleMatch
+	var trace *backend.Trace
 	defer func() {
-		remote := ""
+		remote, host := "", ""
 		if addr != nil {
 			remote = addr.String()
+			host, _, _ = net.SplitHostPort(remote)
 		}
-		s.recordQuery(via, remote, qname, qtype, rcode, time.Since(start), qerr)
+		var facts *queryFacts
+		explain := func() queryFacts {
+			if facts == nil {
+				f := s.describeQuery(host, qname, grantCfgs)
+				f.cache = cacheState
+				f.upstreams = trace.Upstreams()
+				facts = &f
+			}
+			return *facts
+		}
+		s.recordQuery(via, remote, qname, qtype, rcode, time.Since(start), qerr, explain)
 		if match != nil {
 			s.Metrics.RuleQuery(match.rule, match.kind, rcode)
 		}
-		host := ""
-		if addr != nil {
-			host, _, _ = net.SplitHostPort(addr.String())
-		}
-		s.emitQuery(start, via, qname, qtype, rcode, host, grantCfgs, cacheState)
+		s.emitQuery(start, via, qname, qtype, rcode, host, explain)
 	}()
 
 	// Create request-scoped context with timeout
 	queryCtx, cancel := context.WithTimeout(ctx, s.queryTimeout())
 	defer cancel()
+	queryCtx, trace = backend.WithTrace(queryCtx)
 
 	var msg dnsmessage.Message
 	responded := false
@@ -786,7 +798,11 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	}
 }
 
-func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Duration, err error) {
+// recordQuery counts the query and writes its log line. The line is debug,
+// or info when LogQueries is set, and warn on failure. explain adds the
+// caller, rule, cache, and upstream fields when LogQueries is set or debug is
+// enabled. It may be nil.
+func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Duration, err error, explain func() queryFacts) {
 	if rcode == "" {
 		rcode = "NONE"
 	}
@@ -795,9 +811,16 @@ func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Du
 	if logger == nil {
 		return
 	}
+	ctx := context.Background()
 	level := slog.LevelDebug
+	if s.LogQueries {
+		level = slog.LevelInfo
+	}
 	if err != nil || rcode == "SERVFAIL" || rcode == "REFUSED" {
 		level = slog.LevelWarn
+	}
+	if !logger.Enabled(ctx, level) {
+		return
 	}
 	attrs := []any{
 		slog.String("proto", proto),
@@ -810,7 +833,10 @@ func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Du
 	if err != nil {
 		attrs = append(attrs, slog.String("err", err.Error()))
 	}
-	logger.Log(context.Background(), level, "query", attrs...)
+	if explain != nil && name != "" && (s.LogQueries || logger.Enabled(ctx, slog.LevelDebug)) {
+		attrs = append(attrs, explain().attrs()...)
+	}
+	logger.Log(ctx, level, "query", attrs...)
 }
 
 func rcodeOf(raw []byte) string {
