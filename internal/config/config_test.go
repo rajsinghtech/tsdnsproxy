@@ -14,7 +14,7 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.Hostname != "tsdnsproxy" || cfg.LogLevel != "info" || cfg.LogQueries {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.CacheTTL != 5*time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
+	if cfg.PeerCacheTTL != 5*time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
 		t.Fatalf("defaults %+v", cfg)
 	}
 	if cfg.HTTPAddr != ":8080" || cfg.RateLimit != 0 {
@@ -69,12 +69,12 @@ func TestParseUpstreamAndStale(t *testing.T) {
 
 func TestParseEnvAndFlags(t *testing.T) {
 	env := map[string]string{
-		"TS_AUTHKEY":             "tskey-auth-example",
-		"TSDNSPROXY_LOG_LEVEL":   "debug",
-		"TSDNSPROXY_CACHE_TTL":   "1m",
-		"TSDNSPROXY_RATE_LIMIT":  "10",
-		"TSDNSPROXY_DIAL":        "direct",
-		"TSDNSPROXY_LOG_QUERIES": "true",
+		"TS_AUTHKEY":                "tskey-auth-example",
+		"TSDNSPROXY_LOG_LEVEL":      "debug",
+		"TSDNSPROXY_PEER_CACHE_TTL": "1m",
+		"TSDNSPROXY_RATE_LIMIT":     "10",
+		"TSDNSPROXY_DIAL":           "direct",
+		"TSDNSPROXY_LOG_QUERIES":    "true",
 
 		"TSDNSPROXY_METRICS_CALLER_WINDOW": "1m",
 	}
@@ -87,7 +87,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 	if cfg.AuthKey != "tskey-auth-example" || cfg.Hostname != "dns" {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.LogLevel != "debug" || !cfg.LogQueries || cfg.CacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
+	if cfg.LogLevel != "debug" || !cfg.LogQueries || cfg.PeerCacheTTL != time.Minute || cfg.RateLimit != 10 || cfg.MaxInflight != 8 {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.MetricsRuleLimit != 20 || cfg.MetricsCallerWindow != time.Minute {
@@ -97,7 +97,7 @@ func TestParseEnvAndFlags(t *testing.T) {
 
 func TestParseRejectsBadValues(t *testing.T) {
 	cases := [][]string{
-		{"-cache-ttl", "0"},
+		{"-peer-cache-ttl", "0"},
 		{"-query-timeout", "10s"},
 		{"-max-inflight", "0"},
 		{"-max-message-bytes", "11"},
@@ -106,7 +106,8 @@ func TestParseRejectsBadValues(t *testing.T) {
 		{"-rate-burst", "0"},
 		{"-log-level", "loud"},
 		{"-http-addr", "not an address"},
-		{"-rules-only"},
+		{"-grants=false"},
+		{"-unmatched", "drop"},
 		{"-cache-size", "-1"},
 		{"-cache-min-ttl", "-1s"},
 		{"-cache-max-ttl", "0"},
@@ -255,34 +256,43 @@ func TestParseWorkloadIdentityRejects(t *testing.T) {
 	}
 }
 
-func TestParseRefuseUnmatched(t *testing.T) {
-	cfg, err := parse(nil, func(string) string { return "" })
+func TestParseUnmatchedAndGrants(t *testing.T) {
+	cfg, err := parse(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RefuseUnmatched {
-		t.Fatal("refuse-unmatched is on by default")
+	if cfg.Unmatched != UnmatchedForward || cfg.RefuseUnmatched() || !cfg.Grants {
+		t.Fatalf("defaults: unmatched %q grants %v", cfg.Unmatched, cfg.Grants)
 	}
 	cfg, err = parse(nil, func(k string) string {
-		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
-			return "true"
+		switch k {
+		case "TSDNSPROXY_UNMATCHED":
+			return " Refuse "
+		case "TSDNSPROXY_GRANTS":
+			return "false"
+		case "TSDNSPROXY_RULES_FILE":
+			return "/etc/tsdnsproxy/rules.json"
 		}
 		return ""
 	})
-	if err != nil || !cfg.RefuseUnmatched {
-		t.Fatalf("env: %v %+v", err, cfg.RefuseUnmatched)
+	if err != nil || !cfg.RefuseUnmatched() || cfg.Grants {
+		t.Fatalf("env: %v unmatched %q grants %v", err, cfg.Unmatched, cfg.Grants)
 	}
-	cfg, err = parse([]string{"-refuse-unmatched=false"}, func(k string) string {
-		if k == "TSDNSPROXY_REFUSE_UNMATCHED" {
-			return "true"
+	cfg, err = parse([]string{"-unmatched", "forward"}, func(k string) string {
+		if k == "TSDNSPROXY_UNMATCHED" {
+			return "refuse"
 		}
 		return ""
 	})
-	if err != nil || cfg.RefuseUnmatched {
-		t.Fatalf("flag over env: %v %+v", err, cfg.RefuseUnmatched)
+	if err != nil || cfg.RefuseUnmatched() {
+		t.Fatalf("flag over env: %v %q", err, cfg.Unmatched)
+	}
+	for _, args := range [][]string{{"-rules-only"}, {"-refuse-unmatched"}, {"-cache-ttl", "1m"}} {
+		if _, err := parse(args, nil); err == nil {
+			t.Errorf("parse(%q) accepted a removed flag", args)
+		}
 	}
 }
-
 func TestParseRejectsStartupErrors(t *testing.T) {
 	if _, err := Parse(nil, nil); err == nil || !strings.Contains(err.Error(), "auth-key or client-id is required") {
 		t.Fatalf("no credentials: %v", err)
@@ -290,7 +300,8 @@ func TestParseRejectsStartupErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"-cap-name", "not a cap"},
 		{"-cap-name", " "},
-		{"-rules-only"},
+		{"-grants=false"},
+		{"-unmatched", "drop"},
 	} {
 		if _, err := parse(args, nil); err == nil {
 			t.Errorf("parse(%q) accepted", args)

@@ -859,7 +859,7 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	s.Logf("[v] client capabilities: %+v", whois.CapMap)
 
 	if hasRules && s.RulesOnly {
-		s.Logf("[v] rules-only: using rules file for %s", identity)
+		s.Logf("[v] grants off: using rules file for %s", identity)
 		s.notePeer(host, whois, nil, "rules", true)
 		return grants.ApplyRules(fileRules, nil, true), nil
 	}

@@ -150,8 +150,8 @@ func main() {
 		"listen", cfg.ListenAddrs,
 		"cap_name", grantParser.CapName(),
 		"rules_file", cfg.RulesFile,
-		"rules_only", cfg.RulesOnly,
-		"refuse_unmatched", cfg.RefuseUnmatched,
+		"grants", cfg.Grants,
+		"unmatched", cfg.Unmatched,
 		"cache_size", cfg.AnswerCacheSize,
 		"cache_min_ttl", cfg.AnswerMinTTL.String(),
 		"cache_max_ttl", cfg.AnswerMaxTTL.String(),
@@ -169,14 +169,14 @@ func main() {
 		rules = loaded
 		logLoadedRules(rules)
 	}
-	logGrantCap(grantParser.CapName(), cfg.RulesOnly)
+	logGrantCap(grantParser.CapName(), cfg.Grants)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	grantCheck := &capcheck.Checker{
 		Parser:    grantParser,
 		Rules:     rules,
-		RulesOnly: cfg.RulesOnly,
+		RulesOnly: !cfg.Grants,
 		Logger:    slog.Default(),
 	}
 	ready := &health.State{Grants: func() health.GrantStatus {
@@ -309,8 +309,8 @@ func main() {
 		}
 	}
 
-	whoisCache := cache.NewWhoisCache(cfg.CacheTTL)
-	grantCache := cache.NewGrantCache(cfg.CacheTTL)
+	whoisCache := cache.NewWhoisCache(cfg.PeerCacheTTL)
+	grantCache := cache.NewGrantCache(cfg.PeerCacheTTL)
 	defer whoisCache.Close()
 	defer grantCache.Close()
 
@@ -350,8 +350,8 @@ func main() {
 		Metrics:         proxyMetrics,
 		Ready:           ready,
 		Rules:           rules,
-		RulesOnly:       cfg.RulesOnly,
-		RefuseUnmatched: cfg.RefuseUnmatched,
+		RulesOnly:       !cfg.Grants,
+		RefuseUnmatched: cfg.RefuseUnmatched(),
 		MaxUDP:          cfg.MaxUDPBytes,
 		MaxInflight:     cfg.MaxInflight,
 		MaxMessage:      cfg.MaxMessageBytes,
@@ -637,10 +637,10 @@ func logLoadedRules(rules *grants.RulesFile) {
 	}
 }
 
-func logGrantCap(name string, rulesOnly bool) {
-	slog.Info("grant capability", "cap_name", name, "default", name == grants.DefaultCapName, "rules_only", rulesOnly)
-	if rulesOnly {
-		slog.Info("rules-only: ACL grants under the capability are ignored", "cap_name", name)
+func logGrantCap(name string, useGrants bool) {
+	slog.Info("grant capability", "cap_name", name, "default", name == grants.DefaultCapName, "grants", useGrants)
+	if !useGrants {
+		slog.Info("grants=false: ACL grants under the capability are ignored", "cap_name", name)
 	}
 }
 
