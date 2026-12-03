@@ -352,7 +352,6 @@ func main() {
 		Rules:           rules,
 		RulesOnly:       cfg.RulesOnly,
 		RefuseUnmatched: cfg.RefuseUnmatched,
-		QueryTimeout:    cfg.QueryTimeout,
 		MaxUDP:          cfg.MaxUDPBytes,
 		MaxInflight:     cfg.MaxInflight,
 		MaxMessage:      cfg.MaxMessageBytes,

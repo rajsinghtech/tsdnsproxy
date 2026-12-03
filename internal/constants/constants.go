@@ -14,8 +14,14 @@ const (
 
 // Server configuration
 const (
-	WorkerPoolSize         = 100
-	QueryTimeout           = 10 * time.Second
+	WorkerPoolSize = 100
+	// QueryTimeout bounds a query when the upstream budget cannot be derived.
+	QueryTimeout = 10 * time.Second
+	// MinQueryTimeout and MaxQueryTimeout clamp the derived per-query deadline.
+	MinQueryTimeout = time.Second
+	MaxQueryTimeout = 30 * time.Second
+	// TCPConnectionLifetime bounds one client TCP connection.
+	TCPConnectionLifetime  = 30 * time.Second
 	TCPConnectionTimeout   = 10 * time.Second
 	UDPReadTimeout         = 100 * time.Millisecond
 	HandlerShutdownTimeout = 5 * time.Second

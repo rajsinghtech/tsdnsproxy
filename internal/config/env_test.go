@@ -11,7 +11,7 @@ func TestParseRejectsBadEnvValues(t *testing.T) {
 		key, value, want string
 	}{
 		{"TSDNSPROXY_CACHE_TTL", "30", `TSDNSPROXY_CACHE_TTL="30" is not valid for -cache-ttl`},
-		{"TSDNSPROXY_QUERY_TIMEOUT", "fast", "-query-timeout"},
+		{"TSDNSPROXY_UPSTREAM_TIMEOUT", "fast", "-upstream-timeout"},
 		{"TSDNSPROXY_MAX_INFLIGHT", "10abc", "-max-inflight: want a whole number"},
 		{"TSDNSPROXY_UI_HISTORY", "1e3", "-ui-history"},
 		{"TSDNSPROXY_RATE_LIMIT", "ten", "-rate-limit: want a number"},

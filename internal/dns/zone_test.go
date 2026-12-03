@@ -111,13 +111,12 @@ func zoneTestServer(t *testing.T, defaults []string) *Server {
 		LocalClient: &mockLocalClient{whoisFunc: func(context.Context, string) (*apitype.WhoIsResponse, error) {
 			return nil, fmt.Errorf("no whois")
 		}},
-		WhoisCache:   cache.NewWhoisCache(time.Minute),
-		GrantCache:   cache.NewGrantCache(time.Minute),
-		GrantParser:  grants.NewParser(),
-		BackendMgr:   mgr,
-		Logf:         t.Logf,
-		MaxInflight:  8,
-		QueryTimeout: 5 * time.Second,
+		WhoisCache:  cache.NewWhoisCache(time.Minute),
+		GrantCache:  cache.NewGrantCache(time.Minute),
+		GrantParser: grants.NewParser(),
+		BackendMgr:  mgr,
+		Logf:        t.Logf,
+		MaxInflight: 8,
 	}
 	t.Cleanup(func() {
 		server.WhoisCache.Close()
