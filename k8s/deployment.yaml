@@ -121,9 +121,9 @@ spec:
           value: tailscale,svc:dns
         - name: TSDNSPROXY_ADVERTISE_TAGS
           value: tag:tsdnsproxy
-        # Set this to the capability name in your ACL grants.
+        # The default. Change it if your ACL grants use another name.
         - name: TSDNSPROXY_CAP_NAME
-          value: example.com/cap/dns
+          value: rajsingh.info/cap/tsdnsproxy
         - name: TSDNSPROXY_RULES_FILE
           value: /etc/tsdnsproxy/rules.json
         - name: TS_AUTHKEY

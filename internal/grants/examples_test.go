@@ -58,7 +58,7 @@ func TestExampleACLGrantsParse(t *testing.T) {
 	}
 	n := 0
 	for _, g := range acl.Grants {
-		for _, value := range g.App["example.com/cap/dns"] {
+		for _, value := range g.App[DefaultCapName] {
 			n++
 			if _, err := ParseRules(value); err != nil {
 				t.Errorf("grant value %d: %v", n, err)
@@ -66,6 +66,6 @@ func TestExampleACLGrantsParse(t *testing.T) {
 		}
 	}
 	if n == 0 {
-		t.Fatal("example-acl.json has no example.com/cap/dns grant")
+		t.Fatal("example-acl.json has no grant under " + DefaultCapName)
 	}
 }

@@ -1,162 +1,120 @@
 # Troubleshooting
 
-Start with three checks. Most problems show up in one of them.
+Three checks find most problems:
 
-1. Ask the proxy directly from the failing client: `dig @100.64.0.53 nas.example.internal AAAA`. This skips MagicDNS and split DNS.
-2. Turn on debug logs with `-log-level debug` (or `TSDNSPROXY_LOG_LEVEL=debug`). Each query then logs the client identity, the capabilities it holds, and how many grants were parsed. Logs are JSON lines.
-3. Open the status UI (`http://tsdnsproxy/`, `-ui-addr`). Lookup on that page, or `/api/lookup?name=nas.example.internal&type=AAAA&peer=100.64.0.7`, shows the rule a client would hit. Add `forward=1` to also run the query.
+1. Ask the proxy directly from the device that fails: `dig @100.64.0.53 nas.home.example.com AAAA`. This skips MagicDNS and split DNS.
+2. Run with `-log-level debug`. Each query logs who asked, the capabilities they hold, and how many rules matched.
+3. Open the status page (`http://tsdnsproxy/`) and use "Test a name". Auditors can test as another device's IP. Tick "Resolve upstream" to actually send the query. The Peers section shows the rules each device gets and which grant they came from.
 
-The examples use the setup from [getting-started.md](getting-started.md): proxy at `100.64.0.53`, client at `100.64.0.7`, zone `example.internal`, site 1 at `10.0.0.0/8`.
+Examples use the setup from [getting-started.md](getting-started.md): proxy at `100.64.0.53`, device at `100.64.0.7`, zone `home.example.com`, site 1 at `10.0.0.0/8`.
 
-## Contents
+## The name goes to public DNS instead
 
-- [Resolves on one tailnet but not another](#resolves-on-one-tailnet-but-not-another)
-- [Resolves for one client but not another](#resolves-for-one-client-but-not-another)
-- [Capability name mismatch](#capability-name-mismatch)
-- [A grant is ignored](#a-grant-is-ignored)
-- [Route approved but name still fails](#route-approved-but-name-still-fails)
-- [SERVFAIL](#servfail)
-- [A query returns no answer](#a-query-returns-no-answer)
-- [dig to the proxy works, MagicDNS does not](#dig-to-the-proxy-works-magicdns-does-not)
-- [Nothing answers on port 53](#nothing-answers-on-port-53)
-- [REFUSED](#refused)
-- [A change takes minutes to show up](#a-change-takes-minutes-to-show-up)
-- [Rules file problems](#rules-file-problems)
+The device has no matching rule, so it was forwarded to the default upstreams. You usually see NXDOMAIN, or a `10.x` address you can't reach.
 
-## Resolves on one tailnet but not another
+- Cap name mismatch. The proxy reads one capability, `-cap-name`, and ignores the rest. Compare `"cap_name"` in the startup log with the key under `"app"` in your policy. It's exact and case sensitive, and `https://example.com/cap/dns` is not `example.com/cap/dns`. The debug log shows it too:
 
-A proxy node belongs to one tailnet, and everything it needs lives in that tailnet. When you run tsdnsproxy on two tailnets, check each item on the tailnet where the name fails:
+  ```text
+  [v] client capabilities: map[example.com/cap/dnsproxy:[...]]
+  [v] parsed 0 grant configs for client laptop.example.ts.net from example.com/cap/dns
+  ```
 
-- **Policy grant.** The capability grant has to be in this tailnet's policy file. A grant in the other tailnet's policy does nothing here.
-- **Capability name.** Each proxy reads only `-cap-name`. If one tailnet's policy uses `example.com/cap/dns` and the other uses a different key, set `-cap-name` per proxy. See [Capability name mismatch](#capability-name-mismatch).
-- **Split DNS nameserver.** The nameserver address in this tailnet's DNS settings must be this tailnet's proxy. `100.64.0.53` in one tailnet can be a different node, or nothing, in another.
-- **Port 53 grant.** Clients in this tailnet need a grant to the proxy on `udp:53` and `tcp:53`.
-- **Routes.** The 4via6 route and any route to the upstream resolver must be advertised and approved in this tailnet. Site ids are per tailnet, so the same name may need a different `translateid` here.
-- **Shared nodes.** If the proxy is shared into another tailnet, the client's own tailnet decides its DNS settings, and the proxy's tailnet policy decides its capabilities. Selectors such as `autogroup:member` may not match a user from another tailnet. Check what the proxy actually sees: in debug logs, `[v] client capabilities:` lists the capability keys for that client, and `[v] parsed 0 grant configs` means none matched.
+- The grant's `dst` isn't the proxy. The proxy only sees capabilities granted toward itself.
+- The grant's `src` doesn't cover this device or user.
+- The policy changed in the last few minutes. Grants are cached per device for `-peer-cache-ttl` (`5m`).
+- The device isn't on the tailnet, for example a LAN host hitting a `0.0.0.0` listener. It can't be identified, so it gets the rules file, or the proxy's own grants.
 
-When no grant matches, the query is not refused. It goes to the default upstreams (`-override-dns`, or the proxy host's resolvers), so the failing tailnet often gets NXDOMAIN or an untranslated private A record instead of an error.
+The proxy also checks once a minute whether any grant for its cap name reaches it, and logs a `warn` if not. `/health` and `/metrics` show the same thing.
 
-## Resolves for one client but not another
+## Some rules are missing
 
-Rules come from the capabilities each client holds, so two clients can get different answers from the same proxy.
+The capability arrives but a rule doesn't apply. The log says why:
 
-- A client with no matching grant is forwarded to the default upstreams. It may get NXDOMAIN, or a plain `10.x` A record it cannot reach. The zone rule test `TestZoneCallerWithoutCapGetsPublicAnswer` shows this on purpose.
-- Grants are cached per node name for `-peer-cache-ttl` (default `5m`). A client added to a grant a minute ago may still use old rules.
-- If two grants that apply to one client both define the same key, one of them wins. Which one is not configurable. Define each key once per client.
-- A rules file applies to every client. An ACL grant for the same key replaces the file rule for clients that hold it, unless `-grants=false` is set.
-- Clients that are not tailnet peers, such as a LAN host querying a `0.0.0.0` listener, cannot be identified. They get the rules file when one is set, or else the grants the proxy node receives for its own address. Debug logs show `[v] whois failed for <addr> (...), using server grants`.
+- `"msg":"dropping invalid grant rule"`: a bad value, like `"translateid": "1"` or `70000`. Only that key is affected. If the device had a good version of it before, it keeps that and you'll also see `"msg":"grant update failed to parse; keeping last good rules"`. A brand new bad key is just dropped.
+- `"msg":"ignoring unknown field in grant rule"`: a misspelled field like `allow_ips`. The rule is used without it, so a typo in `translateid` gives you a plain forward with no translation.
+- `"msg":"failed to unmarshal grant"`: the grant value isn't a JSON object. The device keeps the rules it had before.
+- `"msg":"dns and rewrite do nothing on a CIDR key"`: put them on the domain rule.
+- `"msg":"dropping ipnames zone with conflicting settings"`: two grants define the same `ipnames` zone differently.
+- A CIDR key with no translating domain rule does nothing. See [CIDR keys](4via6.md#cidr-keys).
 
-## Capability name mismatch
+If two grants give one device the same key, one wins and you can't pick which. Define each key once per device.
 
-tsdnsproxy reads exactly one capability, named by `-cap-name`. Every other capability is ignored without a warning.
+## It works on one tailnet but not another
 
-Symptoms: names fall through to the default upstreams, Lookup for the client shows no matched rule, and debug logs show:
+A proxy belongs to one tailnet. Check each of these on the tailnet that fails:
 
-```text
-[v] client capabilities: map[example.com/cap/dnsproxy:[...]]
-[v] parsed 0 grant configs for client laptop.example.ts.net from example.com/cap/dns
-```
+- The DNS rules grant is in this tailnet's policy.
+- `-cap-name` matches this tailnet's policy.
+- The split DNS nameserver is this tailnet's proxy IP.
+- Devices have a grant to the proxy on `udp:53` and `tcp:53`.
+- The routes are advertised and approved here. Site ids are per tailnet.
+- For a proxy shared into another tailnet, the device's tailnet decides its DNS settings, and the proxy's tailnet decides its capabilities. `autogroup:member` may not match users from the other tailnet.
 
-Check:
+## DNS works but the host is unreachable
 
-- The startup line `"msg":"configuration"` shows `"cap_name"`. Compare it with the key under `"app"` in the policy.
-- The match is exact and case sensitive. `https://example.com/cap/dns` and `example.com/cap/dns` are different keys. `-cap-name` accepts an `http://` or `https://` prefix, but it is not stripped, so use the same form in both places.
-- The program default is not `example.com/cap/dns`. `example-acl.json` and `k8s/deployment.yaml` both set `-cap-name` explicitly for that reason.
-- A name that is not shaped like `domain/path` stops the process at startup with `invalid cap-name: ...`.
+If `dig @100.64.0.53 nas.home.example.com AAAA` gives the right address, DNS is fine. Check the route:
 
-## A grant is ignored
-
-The capability arrives, but its rules are missing.
-
-- **A grant value that is not a JSON object.** The log shows `"msg":"failed to unmarshal grant"` with an `index`, and that grant object is dropped.
-- **A bad rule.** A wrong type, for example `"translateid": "1"`, or an invalid rule, for example `static cannot be combined with translateid for app.example.internal` or `translateid 70000 for example.internal is outside 0-65535`. The log shows `"msg":"dropping invalid grant rule"` with the `rule` key and the reason. Only that key is dropped. The other keys in the same grant object still apply.
-- **A misspelled field name.** Field matching is case insensitive (`translateID` works), but `translate_id` or `allow_ips` is not a field. The log shows `"msg":"ignoring unknown field in grant rule"` with the `rule` key, and the rule is used without that field. A rule with `dns` and a misspelled `translateid` becomes a plain forwarding rule with no translation.
-- **`dns` or `rewrite` on a CIDR key.** They do nothing there. The log shows `"msg":"dns and rewrite do nothing on a CIDR key"`. Put them on the domain rule.
-- **Conflicting `ipnames` zones.** Two grants that define the same `ipnames` zone with different settings log `"msg":"dropping ipnames zone with conflicting settings"`, and that zone is dropped for the client.
-- **A CIDR key with no translating domain rule.** CIDR keys only change the site for a domain rule with `translateid` 1 through 65535 or a `zone` rule. See [CIDR keys](4via6.md#cidr-keys).
-
-## Route approved but name still fails
-
-DNS and routing are separate. First check which half fails:
-
-```console
-$ dig @100.64.0.53 nas.example.internal AAAA +short
-fd7a:115c:a1e0:b1a:0:1:a01:203
-```
-
-If that prints the expected address, DNS works and the problem is the route from the client:
-
-- **The client does not accept routes.** Linux clients need `tailscale set --accept-routes`.
-- **No access grant to the via route.** The client needs a grant whose `dst` covers the IPv6 route, for example `fd7a:115c:a1e0:b1a:0:1:a00:0/104`.
-- **The route does not cover the answer.** The router advertises a narrower range than `allowips`, or a different site. Convert the answer back with `tailscale debug via fd7a:115c:a1e0:b1a:0:1:a01:203/128` and compare it with the advertised route. See [Prefix lengths](4via6.md#prefix-lengths-104-is-not-the-site).
-- **The app asks for A only.** A translated name has no A record. See [A query returns no answer](#a-query-returns-no-answer).
-
-If the dig returns SERVFAIL, the proxy cannot reach its upstream resolver, even though the route is approved:
-
-- **Bare upstream address.** `"dns": ["10.0.0.53:53"]` dials with tsnet without accepting subnet routes. Use `tailnet://10.0.0.53:53`. When routes are turned on you see `setting RouteAll=true via EditPrefs...` in the log.
-- **No route to the resolver itself.** A 4via6 route covers IPv6 addresses only. The proxy dials `10.0.0.53` over IPv4, so it needs a plain IPv4 route such as `10.0.0.53/32`, or it must run inside the site and use `direct://`.
-- **No access grant for the proxy.** The proxy node needs a grant to the resolver on port 53, for example `src: tag:tsdnsproxy`, `dst: 10.0.0.53/32`.
-- **Backoff after earlier failures.** See [SERVFAIL](#servfail).
+- Linux devices need `tailscale set --accept-routes`.
+- The device needs a grant to the 4via6 route, like `fd7a:115c:a1e0:b1a:0:1:a00:0/104`.
+- The router's route covers the answer. Convert it back with `tailscale debug via fd7a:115c:a1e0:b1a:0:1:a01:203/128` and compare. See [route lengths](4via6.md#prefix-lengths-104-is-not-the-site).
+- The app only asks for A. A translated name has no A record. See [A-only clients](4via6.md#a-only-and-aaaa-only-clients).
 
 ## SERVFAIL
 
-The `"msg":"query"` log line for a SERVFAIL is logged at `WARN`. The line before it usually says why.
+The query log line is `warn`, and the line before it says why.
 
-- **Upstream failure on a translating rule.** With `translateid` 0 through 65535, an upstream SERVFAIL, REFUSED, or timeout is SERVFAIL. The log shows `authoritative <name> A: ...` with the reason. An upstream NXDOMAIN, or a name with no A record, is passed through as NXDOMAIN or NODATA.
-- **Upstream unreachable.** `failed to process query from ...: backend query: all backends failed, last error: ...` or `backend query failed for ...`.
-- **`no backends available`.** Every upstream for the rule is in backoff after failures. Backoff doubles per failure up to 5 minutes. A fixed route can still fail until that expires, or until the process restarts.
-- **Timeout.** `query timeout from ...` after the query deadline, which the matched rule sets from its upstream count, `timeout`, and `retries`. See [Upstream timeouts and retries](../README.md#upstream-timeouts-and-retries).
-- **Rewrite too long.** A rewrite that makes a name longer than DNS allows is SERVFAIL.
+- `failed to process query from ...: backend query: all backends failed`: the proxy can't reach the upstream.
+  - Use `tailnet://10.0.0.53` for a resolver behind a subnet router. A bare address doesn't turn on routes. You'll see `setting RouteAll=true` in the log when routes come on.
+  - A 4via6 route only covers IPv6. The proxy dials the resolver over IPv4, so it needs a plain route like `10.0.0.53/32`, or it has to run inside the site and use `direct://`.
+  - The proxy needs a grant to the resolver on port 53.
+- `no backends available`: every upstream is backing off after failures, up to 5 minutes. A restart clears it.
+- `authoritative <name> A: ...`: on a `translateid` rule, an upstream SERVFAIL, REFUSED, or timeout becomes SERVFAIL. NXDOMAIN and empty answers pass through.
+- `query timeout from ...`: the whole query ran out of time.
+- A rewrite that makes the name too long for DNS.
 
-A SERVFAIL answer is cached for 5 seconds.
+SERVFAIL is cached for 5 seconds.
 
-## A query returns no answer
+## The A query is empty
 
-This is expected for a translated name. With `translateid` 1 through 65535, or a `zone` rule, an A query for a name whose address is translated returns NOERROR with no records. The AAAA query carries the address.
+Expected for a translated name. The address is in the AAAA answer. IPv4-only apps and plain `dig` can't use these names. See [A-only clients](4via6.md#a-only-and-aaaa-only-clients).
 
-Clients that only ask for A, such as IPv4-only apps or plain `dig`, cannot use these names. See [A-only and AAAA-only clients](4via6.md#a-only-and-aaaa-only-clients).
+## dig works, MagicDNS doesn't
 
-## dig to the proxy works, MagicDNS does not
-
-- **No split DNS route.** `tailscale dns status` on the client should list `example.internal` with the proxy's address. The setting is per tailnet.
-- **The client ignores tailnet DNS.** A client started with `--accept-dns=false` does not use MagicDNS.
-- **PeerAPI path.** When the split DNS nameserver is a tailnet address, MagicDNS may send DNS-over-HTTPS to the proxy's PeerAPI instead of port 53. The query log shows `"proto":"peerapi"`. If no query shows up at all, the client is not sending to this proxy.
-- **Service VIP over UDP.** A Tailscale Service hosted with `svc:dns` in `-listen-addrs` answers TCP only. A nameserver pointed at the Service address may stall on UDP. See [Tailscale Service](../README.md#tailscale-service).
-- Compare with `tailscale dns query nas.example.internal AAAA`, which asks the client's own MagicDNS resolver.
+- `tailscale dns status` on the device should list your zone with the proxy's IP.
+- The device was started with `--accept-dns=false`.
+- MagicDNS may send DNS-over-HTTPS to the proxy's PeerAPI instead of port 53. The query log shows `"proto":"peerapi"`. If no query shows up at all, the device isn't sending to this proxy.
+- A Tailscale Service (`svc:dns`) only answers TCP. A nameserver pointed at the Service IP can stall on UDP.
 
 ## Nothing answers on port 53
 
-- `-listen-addrs tailscale` binds port 53 on every tailnet address of the node, IPv4 and IPv6. A custom address in the list is bound as given.
-- The `tailscale` listener runs inside the tsnet node, not on the host network. Publishing port 53 with Docker `-p` does not reach it. Use `0.0.0.0` in `-listen-addrs` for host network clients.
-- The startup log lists the bound addresses: `listening on 100.64.0.53:53 (UDP)` and `(TCP)`.
-- Clients need a grant to the proxy on `udp:53` and `tcp:53`. Large answers set `TC` on UDP and the client retries on TCP, so allow both.
-- `/ready` returns 503 until a listener is bound and the node is `Running`.
+- `-listen-addrs tailscale` listens inside the tailnet node, not on the host. Docker `-p 53:53` doesn't reach it. Add `0.0.0.0` to `-listen-addrs` if non-tailnet clients need it.
+- The startup log lists what's bound: `listening on 100.64.0.53:53 (UDP)` and `(TCP)`.
+- Devices need a grant to the proxy on both `udp:53` and `tcp:53`. Big answers retry over TCP.
+- `/ready` stays 503 until a listener is up and the node is `Running`.
 
 ## REFUSED
 
-- `refusing <addr>: rate limit`: the client went over `-rate-limit` and `-rate-burst`.
-- An `ipnames` or `static` rule with `allowsrc` refuses clients outside those prefixes.
-- An `ipnames` query with a class other than `IN` is refused.
+- `-unmatched=refuse` is set and nothing matched. The debug log shows `refusing <name>: no rule matches`.
+- `refusing <addr>: rate limit`: the device went over `-rate-limit`.
+- A `static` or `ipnames` rule with `allowsrc` refuses devices outside it.
 
-When the server is busy it drops the query instead. The log shows `dropping UDP query from ...: worker pool full` and `-max-inflight` is the limit.
+When the proxy is overloaded it drops queries instead, and logs `worker pool full`. `-max-inflight` is the limit.
 
-## A change takes minutes to show up
+## A change takes a while to show up
 
-Several caches sit between a policy change and an answer:
-
-| Cache | Lifetime | Flag |
+| Cache | How long | Flag |
 | --- | --- | --- |
-| whois and grants, per client | `5m` | `-peer-cache-ttl` |
-| answers | answer TTL, clamped to `5s` through `1h` | `-cache-min-ttl`, `-cache-max-ttl`, `-cache-size` |
+| grants per device | `5m` | `-peer-cache-ttl` |
+| answers | the answer's TTL, `5s` to `1h` | `-cache-min-ttl`, `-cache-max-ttl` |
 | SERVFAIL | 5 seconds | none |
-| failed upstream backoff | up to 5 minutes | none |
+| failed upstream | up to 5 minutes | none |
 
-Restarting the proxy clears all of them. Clients and MagicDNS also cache answers on their side.
+Restarting the proxy clears all of them. Devices and MagicDNS cache too.
 
-## Rules file problems
+## Rules file
 
 - A bad file at startup stops the process with `rules file: ...`.
-- A field the schema does not define is an error in the rules file, not a warning: `rule example.internal: unknown field "dnss"`.
-- A bad edit later keeps the previous rules and logs `"msg":"rules reload failed"` once per distinct error.
-- A successful reload logs `"msg":"reloaded rules"`. The file is checked every 2 seconds, and `SIGHUP` reloads it at once.
-- `-grants=false` without `-rules-file` stops the process at startup.
+- Unknown fields are errors in the file, not warnings: `rule home.example.com: unknown field "dnss"`.
+- A bad edit later keeps the old rules and logs `"msg":"rules reload failed"`.
+- A good reload logs `"msg":"reloaded rules"`. The file is checked every 2 seconds, and `SIGHUP` reloads now.
+- `-grants=false` without `-rules-file` stops at startup.
