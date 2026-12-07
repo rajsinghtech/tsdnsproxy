@@ -3,7 +3,7 @@ module github.com/rajsinghtech/tsdnsproxy
 go 1.27.4
 
 require (
-	github.com/pires/go-proxyproto v0.15.0
+	github.com/pires/go-proxyproto v0.16.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spiffe/go-spiffe/v2 v2.7.0
 	github.com/tailscale/hujson v0.0.0-20261128205455-cb690bbf4833
