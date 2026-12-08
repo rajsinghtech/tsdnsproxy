@@ -200,9 +200,10 @@ Everything below is detail. You don't need it to get started.
 - `allowips`, `denyips`: which IPv4 answers get translated. `denyips` wins. With `allowips` empty, everything is translated except loopback, link-local, multicast, `0.0.0.0/8`, `255.255.255.255`, and `100.64.0.0/10`, which means public addresses too. Set `allowips`.
 - `timeout`: per-attempt upstream timeout for this rule, `50ms` to `10s`.
 - `retries`: extra passes over `dns` after all upstreams failed, `0` to `5`.
+- `exact`: `true` matches only the key itself, not names under it. Not allowed with `static`, `zone`, `ipnames`, or a CIDR key.
 - `static`, `zone`, `ipnames`: see below.
 
-A domain key matches itself and everything under it. The longest match wins.
+A domain key matches itself and everything under it. The longest match wins. A rule with `exact` beats a rule without it on the same key, so `{"example.com": {"dns": [...], "exact": true}}` in one grant and `{"example.com": {"dns": [...]}}` in another send `example.com` to the first and `www.example.com` to the second.
 
 A CIDR key like `"10.1.0.0/16": { "translateid": 2 }` picks a different site for answers inside that range. It only applies when the domain rule already translates. See [CIDR keys](docs/4via6.md#cidr-keys).
 

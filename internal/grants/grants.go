@@ -51,6 +51,9 @@ type DNSGrant struct {
 	// Retries is how many more passes over the upstreams follow a pass where
 	// every upstream failed. Nil uses -upstream-retries.
 	Retries *int `json:"retries,omitempty"`
+	// Exact makes the key match only the name itself, not names under it.
+	// An exact match outranks a suffix match on the same key.
+	Exact bool `json:"exact,omitempty"`
 }
 
 // IPPolicy builds the translation filter for this grant.
@@ -195,8 +198,9 @@ func (p *Parser) ParseGrantsChecked(capMap tailcfg.PeerCapMap) ([]GrantConfig, [
 // FindBestMatch finds the most specific domain match for a query.
 // A static name matches only itself. A static wildcard matches one label
 // under its parent, and the parent only when apex is set.
-// Other domain rules match themselves and any name under them.
-// An exact static name beats a wildcard, a wildcard beats a zone of the
+// A rule with exact set matches only itself. Other domain rules match
+// themselves and any name under them.
+// An exact name beats a wildcard, a wildcard beats a zone of the
 // same parent, and a longer name beats a shorter one.
 func (p *Parser) FindBestMatch(queryDomain string, grants []GrantConfig) (string, DNSGrant, bool) {
 	queryDomain = NormalizeDomain(queryDomain)
@@ -310,6 +314,18 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 	}
 	if hasStatic && isPrefix {
 		return DNSGrant{}, fmt.Errorf("static cannot use CIDR key %s", domain)
+	}
+	if dnsGrant.Exact {
+		switch {
+		case isPrefix:
+			return DNSGrant{}, fmt.Errorf("exact cannot use CIDR key %s", domain)
+		case hasStatic:
+			return DNSGrant{}, fmt.Errorf("exact cannot be combined with static for %s", domain)
+		case hasIPNames:
+			return DNSGrant{}, fmt.Errorf("exact cannot be combined with ipnames for %s", domain)
+		case dnsGrant.Zone != nil:
+			return DNSGrant{}, fmt.Errorf("exact cannot be combined with zone for %s", domain)
+		}
 	}
 	if err := validateUpstream(NormalizeDomain(domain), dnsGrant, isPrefix); err != nil {
 		return DNSGrant{}, err
