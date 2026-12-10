@@ -63,6 +63,7 @@ function serviceAnswer(s) {
   return s.name + (s.from === "netmap" ? " netmap " : " fallback ") + (s.resolved || []).join(" ");
 }
 function ruleTarget(r) {
+  if (r.nxdomain) return "NXDOMAIN";
   if (r.service) return serviceAnswer(r.service);
   if (r.static) return [].concat(r.static.a || [], r.static.aaaa || []).join(" ");
   if (r.ipnames) return "site " + r.ipnames.site_id;

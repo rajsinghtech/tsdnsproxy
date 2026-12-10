@@ -45,6 +45,9 @@ type DNSGrant struct {
 	// Zone forwards every name under the key and translates private answers.
 	// It requires DNS and a positive TranslateID.
 	Zone *ZoneConfig `json:"zone,omitempty"`
+	// NXDomain answers NXDOMAIN for the key and every name under it without
+	// asking an upstream. It cannot be combined with any other field.
+	NXDomain bool `json:"nxdomain,omitempty"`
 	// Timeout bounds one attempt against one upstream for this rule.
 	// Empty uses -upstream-timeout.
 	Timeout string `json:"timeout,omitempty"`
@@ -306,6 +309,19 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 		if err != nil {
 			return DNSGrant{}, err
 		}
+	}
+
+	if dnsGrant.NXDomain {
+		if isPrefix {
+			return DNSGrant{}, fmt.Errorf("nxdomain cannot use CIDR key %s", domain)
+		}
+		if wildcard {
+			return DNSGrant{}, fmt.Errorf("nxdomain cannot use wildcard %s; the plain key already covers every name under it", NormalizeDomain(domain))
+		}
+		if err := validateNXDomain(NormalizeDomain(domain), dnsGrant); err != nil {
+			return DNSGrant{}, err
+		}
+		return dnsGrant, nil
 	}
 
 	hasFilter := len(dnsGrant.AllowIPs) > 0 || len(dnsGrant.DenyIPs) > 0

@@ -229,7 +229,7 @@ flowchart TD
 - `allowips`, `denyips`: which IPv4 answers get translated. `denyips` wins. With `allowips` empty, everything is translated except loopback, link-local, multicast, `0.0.0.0/8`, `255.255.255.255`, and `100.64.0.0/10`, which means public addresses too. Set `allowips`.
 - `timeout`: per-attempt upstream timeout for this rule, `50ms` to `10s`.
 - `retries`: extra passes over `dns` after all upstreams failed, `0` to `5`.
-- `static`, `zone`, `ipnames`, `service`: see below.
+- `static`, `zone`, `ipnames`, `nxdomain`, `service`: see below.
 
 A domain key matches itself and everything under it. The longest match wins. `static` and `service` keys are the exceptions, see below.
 
@@ -322,6 +322,22 @@ Answer names like `10-1-2-3.site.example.com` straight from the name, no upstrea
 - Can't be combined with `rewrite` or `translateid`.
 
 Publish one split DNS route per zone. Don't use these zones as search domains.
+
+### Blocking names
+
+Answer NXDOMAIN for a name and everything under it, no upstream:
+
+```json
+{
+  "tracker.example.com": { "nxdomain": true },
+  "status.tracker.example.com": { "dns": ["192.0.2.53"] }
+}
+```
+
+- The key itself and every name under it get NXDOMAIN for every query type, with an SOA owned by the key so resolvers cache the miss for 60 seconds.
+- A longer key still wins, so `status.tracker.example.com` above is forwarded as usual.
+- `nxdomain` can't be combined with any other field, or used on a CIDR or wildcard key.
+- An ACL grant with the same key replaces a rules-file `nxdomain` rule for the clients it covers, like any other rule. Run with `-grants=false` if the block must hold for everyone.
 
 ### Unmatched names
 
@@ -436,7 +452,7 @@ Metrics:
 | `tsdnsproxy_rule_upstream_duration_seconds` | upstream time per rule |
 | `tsdnsproxy_callers` | client IPs seen in the last 5 minutes, up to 10000 |
 
-The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `service`, `default`, or `refuse`.
+The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `nxdomain`, `service`, `default`, or `refuse`.
 
 ### Query logs
 

@@ -323,6 +323,7 @@ func ruleFrom(domain string, grant grants.DNSGrant, source string) ui.Rule {
 		}
 		rule.AllowSrc = append([]string(nil), grant.Static.AllowSrc...)
 	}
+	rule.NXDomain = grant.NXDomain
 	if grant.Zone != nil {
 		rule.Zone = &ui.Zone{
 			Fallback: append([]string(nil), grant.Zone.Fallback...),

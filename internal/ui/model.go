@@ -77,6 +77,7 @@ type Rule struct {
 	IPNames     *IPNames    `json:"ipnames,omitempty"`
 	Static      *Static     `json:"static,omitempty"`
 	Zone        *Zone       `json:"zone,omitempty"`
+	NXDomain    bool        `json:"nxdomain,omitempty"`
 	Timeout     string      `json:"timeout,omitempty"`
 	Retries     *int        `json:"retries,omitempty"`
 	ServiceVIP  *ServiceVIP `json:"service,omitempty"`

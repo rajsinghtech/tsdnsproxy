@@ -44,6 +44,7 @@ func (s *Server) matchRule(qname string, cfgs []grants.GrantConfig) ruleMatch {
 // Rule kinds. processQuery dispatches on them, and metrics, the query log,
 // and Lookup report them.
 const (
+	kindNXDomain      = "nxdomain"
 	kindStatic        = "static"
 	kindIPNames       = "ipnames"
 	kindService       = "service"
@@ -58,6 +59,8 @@ const (
 // MaxTranslateID is 4via6, and 0 is authoritative.
 func ruleKind(g grants.DNSGrant) string {
 	switch {
+	case g.NXDomain:
+		return kindNXDomain
 	case g.Static != nil:
 		return kindStatic
 	case g.IPNames != nil:
