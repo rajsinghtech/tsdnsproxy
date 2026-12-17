@@ -200,9 +200,12 @@ Everything below is detail. You don't need it to get started.
 - `allowips`, `denyips`: which IPv4 answers get translated. `denyips` wins. With `allowips` empty, everything is translated except loopback, link-local, multicast, `0.0.0.0/8`, `255.255.255.255`, and `100.64.0.0/10`, which means public addresses too. Set `allowips`.
 - `timeout`: per-attempt upstream timeout for this rule, `50ms` to `10s`.
 - `retries`: extra passes over `dns` after all upstreams failed, `0` to `5`.
+- `priority`: decides between rules that match a name equally well, such as two grants with the same key. Higher wins, default `0`.
 - `static`, `zone`, `ipnames`, `nxdomain`: see below.
 
 A domain key matches itself and everything under it. The longest match wins.
+
+Two grants can give the same key, for example a block for every client and an allow for one group. The control plane does not promise the order it delivers grants in, so without `priority` the winner of such a tie can change. Give the rule that should win a higher `priority`. It only settles ties: a longer key still beats it. A rules file has one rule per key, so `priority` changes nothing there, and an ACL grant still replaces a rules-file rule with the same key. Duplicate `ipnames` zones are merged or dropped as before, whatever their priority.
 
 A CIDR key like `"10.1.0.0/16": { "translateid": 2 }` picks a different site for answers inside that range. It only applies when the domain rule already translates. See [CIDR keys](docs/4via6.md#cidr-keys).
 
@@ -284,7 +287,7 @@ Answer NXDOMAIN for a name and everything under it, no upstream:
 
 - The key itself and every name under it get NXDOMAIN for every query type, with an SOA owned by the key so resolvers cache the miss for 60 seconds.
 - A longer key still wins, so `status.tracker.example.com` above is forwarded as usual.
-- `nxdomain` can't be combined with any other field, or used on a CIDR or wildcard key.
+- `nxdomain` can't be combined with any other field but `priority`, or used on a CIDR or wildcard key.
 - An ACL grant with the same key replaces a rules-file `nxdomain` rule for the clients it covers, like any other rule. Run with `-grants=false` if the block must hold for everyone.
 
 ### Unmatched names
