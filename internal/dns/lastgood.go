@@ -20,7 +20,9 @@ type lastGoodGrants struct {
 // apply returns the rules to serve for identity after a parse. With no
 // failures, parsed becomes the new last good set, so a rule removed on
 // purpose goes away. With failures, every last good rule whose key is
-// missing from parsed is carried over. carried is the number of rules kept.
+// missing from parsed is carried over, and so is one that outranks the
+// parsed rule for its key when the failure hit that key or a whole value.
+// carried is the number of rules kept.
 func (l *lastGoodGrants) apply(identity string, parsed []grants.GrantConfig, failures []grants.ParseFailure) (out []grants.GrantConfig, carried int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -31,7 +33,10 @@ func (l *lastGoodGrants) apply(identity string, parsed []grants.GrantConfig, fai
 	fresh := grants.GrantConfig{}
 	for _, cfg := range parsed {
 		for key, rule := range cfg {
-			fresh[grants.NormalizeDomain(key)] = rule
+			key = grants.NormalizeDomain(key)
+			if old, ok := fresh[key]; !ok || rule.Priority >= old.Priority {
+				fresh[key] = rule
+			}
 		}
 	}
 	if len(failures) == 0 {
@@ -47,9 +52,14 @@ func (l *lastGoodGrants) apply(identity string, parsed []grants.GrantConfig, fai
 	for i, f := range failures {
 		msgs[i] = f.String()
 	}
+	failed := map[string]bool{}
+	for _, f := range failures {
+		failed[f.Rule] = true
+	}
 	keep := grants.GrantConfig{}
 	for key, rule := range l.rules[identity] {
-		if _, ok := fresh[key]; !ok {
+		cur, ok := fresh[key]
+		if !ok || ((failed[key] || failed[""]) && rule.Priority > cur.Priority) {
 			keep[key] = rule
 			fresh[key] = rule
 		}

@@ -9,9 +9,9 @@ import (
 // on an nxdomain answer.
 const NXDomainNegativeTTL = 60
 
-// validateNXDomain rejects an nxdomain rule that sets any other field.
-// An nxdomain rule never asks an upstream and returns no records, so every
-// other field would be silently ignored.
+// validateNXDomain rejects an nxdomain rule that sets any other field but
+// priority. An nxdomain rule never asks an upstream and returns no records,
+// so every other field would be silently ignored.
 func validateNXDomain(domain string, g DNSGrant) error {
 	var extra []string
 	if len(g.DNS) > 0 {

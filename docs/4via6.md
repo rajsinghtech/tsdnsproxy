@@ -122,6 +122,8 @@ A CIDR key picks a different site for addresses inside it. The longest matching 
 | `172.16.5.5` | `fd7a:115c:a1e0:b1a:0:3:ac10:505` (site 3, even though the domain `allowips` does not cover it) |
 | `10.9.0.1` | `fd7a:115c:a1e0:b1a:0:1:a09:1` (site 1, from the domain rule) |
 
+Two CIDR keys with the same prefix, from different grants, are settled by `priority` like domain rules.
+
 A CIDR key is only consulted when the matching domain rule translates: `translateid` 1 through 65535, or a `zone` rule. With `translateid` omitted, negative, or `0`, CIDR keys have no effect. A CIDR key alone, with no domain rule for the name, does nothing.
 
 ## A-only and AAAA-only clients
