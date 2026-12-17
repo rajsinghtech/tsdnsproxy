@@ -218,7 +218,7 @@ func (s *Server) peers(w http.ResponseWriter, r *http.Request) {
 			p.Caps = nil
 			rules := make([]Rule, 0, len(p.Rules))
 			for _, rule := range p.Rules {
-				rules = append(rules, Rule{Domain: rule.Domain, Kind: rule.Kind, Source: rule.Source, From: rule.From})
+				rules = append(rules, Rule{Domain: rule.Domain, Kind: rule.Kind, Source: rule.Source, From: rule.From, Priority: rule.Priority})
 			}
 			p.Rules = rules
 			list = append(list, p)

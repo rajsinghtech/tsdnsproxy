@@ -128,3 +128,36 @@ func TestBadGrantUpdateKeepsLastGoodRules(t *testing.T) {
 		t.Fatalf("parse errors were not counted\n%s", body)
 	}
 }
+
+func TestLastGoodGrantsKeepsHigherPriorityOnSharedKey(t *testing.T) {
+	var l lastGoodGrants
+	block := grants.GrantConfig{"example.com": {DNS: []string{"direct://127.0.0.1:9"}}}
+	allow := grants.GrantConfig{"example.com": {DNS: []string{"192.0.2.53"}, Priority: 1}}
+	for _, order := range [][]grants.GrantConfig{{allow, block}, {block, allow}} {
+		l.apply("peer", order, nil)
+		out, carried := l.apply("peer", nil, []grants.ParseFailure{{Index: 0, Err: errTest}})
+		if carried != 1 || out[0]["example.com"].Priority != 1 {
+			t.Fatalf("order %v: carried %v %d, want the priority 1 rule", order, out, carried)
+		}
+	}
+}
+
+func TestLastGoodGrantsCarriesOutrankingRuleWhenItsGrantFails(t *testing.T) {
+	block := grants.GrantConfig{"example.com": {NXDomain: true, Priority: 2}}
+	allow := grants.GrantConfig{"example.com": {DNS: []string{"192.0.2.53"}, Priority: 1}}
+	other := []grants.ParseFailure{{Index: 0, Rule: "other.example", Err: errTest}}
+	hit := []grants.ParseFailure{{Index: 0, Rule: "example.com", Err: errTest}}
+
+	var l lastGoodGrants
+	l.apply("peer", []grants.GrantConfig{block, allow}, nil)
+	if _, carried := l.apply("peer", []grants.GrantConfig{allow}, other); carried != 0 {
+		t.Fatalf("a failure on another key carried %d rules", carried)
+	}
+
+	l.apply("peer", []grants.GrantConfig{block, allow}, nil)
+	out, carried := l.apply("peer", []grants.GrantConfig{allow}, hit)
+	_, grant, _ := grants.NewParser().FindBestMatch("files.example.com", out)
+	if carried != 1 || !grant.NXDomain {
+		t.Fatalf("carried %d, matched %+v; want the priority 2 block kept", carried, grant)
+	}
+}

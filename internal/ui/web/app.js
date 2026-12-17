@@ -63,10 +63,13 @@ function ruleTarget(r) {
   if (r.ipnames) return "site " + r.ipnames.site_id;
   return join(r.backends) || "default";
 }
+function ruleKind(r) {
+  return (r.kind || "") + (r.priority ? " (priority " + r.priority + ")" : "");
+}
 function ruleRow(r) {
   return [
     el("span", r.domain, "mono"),
-    r.kind || "",
+    ruleKind(r),
     el("span", ruleTarget(r), "mono"),
     r.translate_id == null ? "" : String(r.translate_id),
     r.source || "",
@@ -156,7 +159,7 @@ async function renderPeers() {
       summary.appendChild(el("span", " · " + (p.summary || "no rules"), "muted"));
       d.appendChild(summary);
       if (data.scope === "self") {
-        d.appendChild(table(["Key", "Kind", "Source", "From"], (p.rules || []).map((r) => [el("span", r.domain, "mono"), r.kind || "", r.source || "", r.from || ""])));
+        d.appendChild(table(["Key", "Kind", "Source", "From"], (p.rules || []).map((r) => [el("span", r.domain, "mono"), ruleKind(r), r.source || "", r.from || ""])));
       } else {
         d.appendChild(table(ruleHeaders, (p.rules || []).map(ruleRow)));
       }
