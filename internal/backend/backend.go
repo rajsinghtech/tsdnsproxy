@@ -173,10 +173,19 @@ func (m *Manager) QueryBudget(p Policy, servers int) time.Duration {
 		servers = 1
 	}
 	budget := eff.Timeout * time.Duration(eff.Retries+1) * time.Duration(servers)
-	if m.opts.Budget > 0 && budget > m.opts.Budget {
-		return m.opts.Budget
+	if limit := m.budgetFor(p); limit > 0 && budget > limit {
+		return limit
 	}
 	return budget
+}
+
+// budgetFor is the cap for a call under p. A timeout set explicitly for one
+// rule is always allowed one full attempt.
+func (m *Manager) budgetFor(p Policy) time.Duration {
+	if m.opts.Budget > 0 && p.Timeout > m.opts.Budget {
+		return p.Timeout
+	}
+	return m.opts.Budget
 }
 
 // BudgetCap is the cap set through Options.Budget. Zero means no cap.
@@ -202,8 +211,9 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 	// capAt is when the budget cap ends this call. It stays zero when a
 	// shorter deadline of the caller's own, such as a zone timeout, applies.
 	var capAt time.Time
-	if m.opts.Budget > 0 {
-		capAt = time.Now().Add(m.opts.Budget)
+	own, _ := policyFrom(ctx)
+	if limit := m.budgetFor(own); limit > 0 {
+		capAt = time.Now().Add(limit)
 		if dl, ok := ctx.Deadline(); ok && dl.Before(capAt) {
 			capAt = dl
 			if own, _ := ctx.Value(ownDeadlineKey{}).(time.Time); own.Equal(dl) {
@@ -211,7 +221,7 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 			}
 		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, m.opts.Budget)
+		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
 
@@ -358,8 +368,8 @@ func RandomID() uint16 {
 }
 
 // QuestionMatches reports whether resp answers the single question in query.
-// Names compare without regard to ASCII case. An error reply may leave the
-// question out when it carries no answers.
+// Names compare without regard to ASCII case. An error or truncated reply
+// may leave the question out when it carries no answers.
 func QuestionMatches(query, resp []byte) bool {
 	var qp, rp dnsmessage.Parser
 	if _, err := qp.Start(query); err != nil {
@@ -378,7 +388,7 @@ func QuestionMatches(query, resp []byte) bool {
 		return false
 	}
 	if len(got) == 0 {
-		return hdr.RCode != dnsmessage.RCodeSuccess && binary.BigEndian.Uint16(resp[6:8]) == 0
+		return (hdr.RCode != dnsmessage.RCodeSuccess || hdr.Truncated) && binary.BigEndian.Uint16(resp[6:8]) == 0
 	}
 	return len(got) == 1 && got[0].Type == want[0].Type && got[0].Class == want[0].Class &&
 		SameName(got[0].Name, want[0].Name)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/rajsinghtech/tsdnsproxy/internal/backend"
 	"github.com/rajsinghtech/tsdnsproxy/internal/config"
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 )
@@ -37,7 +38,14 @@ func runCheckConfig(args []string, getenv func(string) string, environ []string,
 		_, err = grants.OpenRulesFile(cfg.RulesFile)
 	}
 	if err == nil && strings.TrimSpace(cfg.OverrideDNS) != "" {
-		_, err = hostOrOverrideDNS(cfg.OverrideDNS, resolvConfPath)
+		var servers []string
+		servers, err = hostOrOverrideDNS(cfg.OverrideDNS, resolvConfPath)
+		for _, server := range servers {
+			if _, perr := backend.ParseEndpoint(server, backend.DialTailnet); perr != nil {
+				err = fmt.Errorf("override-dns: %w", perr)
+				break
+			}
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)

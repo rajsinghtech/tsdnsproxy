@@ -173,15 +173,15 @@ func main() {
 		"ui_addr", cfg.UIAddr,
 		"ui_history", cfg.UIHistory,
 	)
-	slog.Info("opt-in behavior",
+	slog.Info("query handling",
 		"upstream_budget", cfg.UpstreamBudget.String(),
+		"refuse_default_upstream", cfg.RefuseDefaultUpstream,
+		"last_good_per_rule", cfg.LastGoodPerRule,
 		"failover_on_rcode", cfg.FailoverOnRCode,
 		"translate_soa", cfg.TranslateSOA,
 		"validate_replies", cfg.ValidateReplies,
 		"require_whois", cfg.RequireWhois,
-		"detach_whois", cfg.DetachWhois,
 		"normalize_queries", cfg.NormalizeQueries,
-		"detach_cache_load", cfg.DetachCacheLoad,
 	)
 
 	var rules *grants.RulesFile
@@ -419,11 +419,14 @@ func main() {
 	dnsServer.TranslateSOA = cfg.TranslateSOA
 	dnsServer.ValidateReplies = cfg.ValidateReplies
 	dnsServer.RequireWhois = cfg.RequireWhois
-	dnsServer.DetachWhois = cfg.DetachWhois
+	dnsServer.DetachWhois = true
 	dnsServer.NormalizeQueries = cfg.NormalizeQueries
-	dnsServer.DetachCacheLoad = cfg.DetachCacheLoad
+	dnsServer.DetachCacheLoad = true
 	if cfg.UIAddr != "" || cfg.LogUnmatched > 0 {
 		dnsServer.Unmatched = ui.NewUnmatchedTracker(constants.UnmatchedTrackerLimit)
+		if cfg.UIHistory == 0 {
+			dnsServer.Unmatched.WithoutCallers()
+		}
 	}
 	if cfg.LogUnmatched > 0 {
 		go dnsServer.Unmatched.LogEvery(ctx, slog.Default(), cfg.LogUnmatched)

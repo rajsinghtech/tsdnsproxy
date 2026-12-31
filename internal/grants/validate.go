@@ -75,7 +75,42 @@ func (p *Parser) ValidateDocument(data []byte) (rules int, problems []Problem, e
 	default:
 		v.add("", "", "want a policy, an array of grants, or a rules object")
 	}
+	if !v.found {
+		names := make([]string, 0, len(v.others))
+		for name := range v.others {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			v.add(v.others[name], "", "no rules under %s: pass -cap-name %s to validate this capability", p.CapName(), name)
+		}
+	}
 	return v.rules, v.problems, nil
+}
+
+// holdsRules reports whether capability values look like DNS rules.
+func holdsRules(raw json.RawMessage) bool {
+	var values []map[string]json.RawMessage
+	if json.Unmarshal(raw, &values) != nil {
+		return false
+	}
+	for _, value := range values {
+		for key, rule := range value {
+			if !strings.Contains(key, ".") {
+				continue
+			}
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(rule, &fields) != nil {
+				continue
+			}
+			for _, f := range []string{"dns", "translateid", "static", "ipnames", "nxdomain"} {
+				if _, ok := fields[f]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func jsonKind(raw []byte) byte {
@@ -124,6 +159,8 @@ type validator struct {
 	parser   *Parser
 	rules    int
 	problems []Problem
+	found    bool
+	others   map[string]string
 }
 
 func (v *validator) add(path, rule, format string, args ...any) {
@@ -155,13 +192,19 @@ func (v *validator) grant(path string, raw json.RawMessage) {
 	name := v.parser.CapName()
 	caps, ok := g.App[name]
 	if !ok {
-		for other := range g.App {
-			if strings.HasSuffix(strings.ToLower(other), "/tsdnsproxy") {
-				v.add(fmt.Sprintf("%s.app[%q]", path, other), "", "not checked: pass -cap-name %s to validate this capability", other)
+		for other, values := range g.App {
+			if strings.HasSuffix(strings.ToLower(other), "/tsdnsproxy") || holdsRules(values) {
+				if v.others == nil {
+					v.others = map[string]string{}
+				}
+				if _, seen := v.others[other]; !seen {
+					v.others[other] = fmt.Sprintf("%s.app[%q]", path, other)
+				}
 			}
 		}
 		return
 	}
+	v.found = true
 	path = fmt.Sprintf("%s.app[%q]", path, name)
 	var values []json.RawMessage
 	if err := json.Unmarshal(caps, &values); err != nil {

@@ -138,6 +138,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download binary artifacts
         uses: actions/download-artifact@v8
         with:
@@ -154,6 +156,34 @@ jobs:
       - name: List artifacts
         run: find ./artifacts -type f
 
+      - name: Write release notes
+        env:
+          IMAGE_TAG: ${{ needs.build-and-push-image.outputs.image_tag }}
+          DIGEST: ${{ needs.build-and-push-image.outputs.digest }}
+          REPO: ${{ github.repository }}
+        run: |
+          .github/scripts/release-notes.sh "$IMAGE_TAG" > release-notes.md
+          cat >> release-notes.md <<NOTES
+
+          ## Container Images
+
+          - \`ghcr.io/${IMAGE_NAME}:${IMAGE_TAG}\`
+          - \`ghcr.io/${IMAGE_NAME}@${DIGEST}\`
+
+          ### Verify Image Signature
+
+          \`\`\`bash
+          cosign verify \\
+            --certificate-identity-regexp=https://github.com/${REPO} \\
+            --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
+            ghcr.io/${IMAGE_NAME}@${DIGEST}
+          \`\`\`
+
+          ## Binary Downloads
+
+          Download the appropriate binary for your platform from the assets below.
+          NOTES
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
@@ -162,21 +192,4 @@ jobs:
             ./artifacts/sbom/*
           generate_release_notes: true
           fail_on_unmatched_files: true
-          body: |
-            ## Container Images
-
-            - `ghcr.io/${{ env.IMAGE_NAME }}:${{ needs.build-and-push-image.outputs.image_tag }}`
-            - `ghcr.io/${{ env.IMAGE_NAME }}@${{ needs.build-and-push-image.outputs.digest }}`
-
-            ### Verify Image Signature
-
-            ```bash
-            cosign verify \
-              --certificate-identity-regexp=https://github.com/${{ github.repository }} \
-              --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-              ghcr.io/${{ env.IMAGE_NAME }}@${{ needs.build-and-push-image.outputs.digest }}
-            ```
-
-            ## Binary Downloads
-
-            Download the appropriate binary for your platform from the assets below.
+          body_path: release-notes.md

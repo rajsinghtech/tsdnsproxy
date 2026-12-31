@@ -148,7 +148,7 @@ async function renderBlocked() {
       body.appendChild(el("p", "No domains are blocked.", "muted"));
       return;
     }
-    body.appendChild(el("p", "Each domain and every name under it answers NXDOMAIN. Clients that send EDNS also get the reason as extended DNS error 15 (Blocked).", "muted"));
+    body.appendChild(el("p", "Each domain answers NXDOMAIN, and so do the names under it unless its rule is exact. Clients that send EDNS also get the reason as extended DNS error 15 (Blocked).", "muted"));
     body.appendChild(table(["Domain", "Reason", "Source", "From"], list.map((b) => [
       el("span", b.domain, "mono"),
       b.reason ? linkify(b.reason) : el("span", fallback, "muted"),
@@ -237,7 +237,7 @@ function renderLookup() {
   form.appendChild(field("name", "Name", "app.example.internal"));
   const type = document.createElement("select");
   type.name = "type";
-  ["A", "AAAA", "TXT", "CNAME", "NS", "SOA"].forEach((t) => type.appendChild(el("option", t)));
+  ["A", "AAAA", "TXT", "CNAME", "NS", "SOA", "MX", "SRV", "PTR"].forEach((t) => type.appendChild(el("option", t)));
   form.appendChild(type);
   form.appendChild(field("peer", "Peer IP", "your address"));
   const forward = document.createElement("label");

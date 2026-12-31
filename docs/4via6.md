@@ -86,7 +86,7 @@ For an authoritative rule (`translateid` 1 through 65535), an address that is no
 
 | Query | Answer inside the range | Answer outside the range |
 | --- | --- | --- |
-| A | NOERROR, no records | the upstream A, unchanged |
+| A | NOERROR, no records, with a synthetic SOA | the upstream A, unchanged |
 | AAAA | one 4via6 AAAA | NOERROR, no records |
 
 So `web.example.internal` at `192.0.2.10` still works for IPv4 clients, and returns nothing for AAAA.
@@ -125,6 +125,8 @@ A CIDR key picks a different site for addresses inside it. The longest matching 
 | `10.9.0.1` | `fd7a:115c:a1e0:b1a:0:1:a09:1` (site 1, from the domain rule) |
 
 Two CIDR keys with the same prefix, from different grants, are settled by `priority` like domain rules.
+
+With `"strictfilter": true` on the domain rule, its own `allowips` and `denyips` apply first, so an address outside them is dropped even when a CIDR key covers it.
 
 A CIDR key is only consulted when the matching domain rule translates: `translateid` 1 through 65535, or a `zone` rule. With `translateid` omitted, negative, or `0`, CIDR keys have no effect. A CIDR key alone, with no domain rule for the name, does nothing.
 

@@ -570,6 +570,9 @@ func TestQuestionMatches(t *testing.T) {
 		{"error without question", func(m *dnsmessage.Message) {
 			m.RCode, m.Questions, m.Answers = dnsmessage.RCodeRefused, nil, nil
 		}, true},
+		{"truncated without question", func(m *dnsmessage.Message) {
+			m.Truncated, m.Questions, m.Answers = true, nil, nil
+		}, true},
 		{"error without question with answers", func(m *dnsmessage.Message) {
 			m.RCode, m.Questions = dnsmessage.RCodeNameError, nil
 		}, false},
@@ -713,5 +716,16 @@ func TestBudgetCapKeepsBackoffForOwnDeadline(t *testing.T) {
 	}
 	if !m.isUnhealthy("192.0.2.1:53") {
 		t.Error("a timeout under the caller's own deadline did not back off")
+	}
+}
+
+func TestBudgetCapAllowsLongerRuleTimeout(t *testing.T) {
+	m := testManager()
+	m.SetOptions(Options{Budget: 8 * time.Second})
+	if got := m.QueryBudget(Policy{Timeout: 10 * time.Second, Retries: 1}, 1); got != 10*time.Second {
+		t.Fatalf("budget %s, want 10s", got)
+	}
+	if got := m.QueryBudget(Policy{Timeout: 5 * time.Second, Retries: 1}, 1); got != 8*time.Second {
+		t.Fatalf("budget %s, want 8s", got)
 	}
 }

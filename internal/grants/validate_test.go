@@ -75,3 +75,17 @@ func TestValidateReportsOtherCapName(t *testing.T) {
 		t.Fatalf("problems %v, err %v", problems, err)
 	}
 }
+
+func TestValidateOtherCapabilities(t *testing.T) {
+	rule := `[{"example.com": {"dns": ["192.0.2.53"]}}]`
+	doc := func(app string) []byte {
+		return []byte(`{"grants": [{"src": ["*"], "dst": ["*"], "app": {` + app + `}}]}`)
+	}
+	if _, problems, _ := NewParser().ValidateDocument(doc(`"example.com/cap/dns": ` + rule)); len(problems) != 1 {
+		t.Fatalf("custom name: %v", problems)
+	}
+	both := doc(`"` + DefaultCapName + `": ` + rule + `, "example.com/cap/tsdnsproxy": ` + rule)
+	if n, problems, _ := NewParser().ValidateDocument(both); n != 1 || len(problems) != 0 {
+		t.Fatalf("two capabilities: %d %v", n, problems)
+	}
+}

@@ -15,6 +15,7 @@ type sourceLimiter struct {
 	burst int
 	mu    sync.Mutex
 	m     map[string]*clientBucket
+	swept time.Time
 }
 
 type clientBucket struct {
@@ -47,7 +48,8 @@ func (l *sourceLimiter) allow(addr string) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.m) > 1024 {
+	if len(l.m) > 1024 && now.Sub(l.swept) > time.Minute {
+		l.swept = now
 		for key, b := range l.m {
 			if now.Sub(b.seen) > 10*time.Minute {
 				delete(l.m, key)

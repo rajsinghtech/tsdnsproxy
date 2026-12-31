@@ -21,14 +21,14 @@ The device has no matching rule, so it was forwarded to the default upstreams. Y
 
 - The grant's `dst` isn't the proxy. The proxy only sees capabilities granted toward itself.
 - The grant's `src` doesn't cover this device or user.
-- The policy changed in the last few minutes. Grants are cached per device for `-peer-cache-ttl` (`5m`).
+- The policy changed in the last minute. Grants are cached per device for `-peer-cache-ttl` (`1m`).
 - The device isn't on the tailnet, for example a LAN host hitting a `0.0.0.0` listener. It can't be identified, so it gets the rules file, or the proxy's own grants.
 
 The proxy also checks once a minute whether any grant for its cap name reaches it, and logs a `warn` if not. `/health` and `/metrics` show the same thing.
 
 ## Some rules are missing
 
-The capability arrives but a rule doesn't apply. The log says why:
+The capability arrives but a rule doesn't apply. `tsdnsproxy validate -cap-name <name> policy.hujson` finds these ahead of time. At runtime the log says why:
 
 - `"msg":"dropping invalid grant rule"`: a bad value, like `"translateid": "1"` or `70000`. Only that key is affected. If the device had a good version of it before, it keeps that and you'll also see `"msg":"grant update failed to parse; keeping last good rules"`. A brand new bad key is just dropped.
 - `"msg":"ignoring unknown field in grant rule"`: a misspelled field like `allow_ips`. The rule is used without it, so a typo in `translateid` gives you a plain forward with no translation.
@@ -61,15 +61,17 @@ If `dig @100.64.0.53 nas.home.example.com AAAA` gives the right address, DNS is 
 
 ## SERVFAIL
 
-The query log line is `warn`, and the line before it says why.
+The query log line is `warn`. Its `err`, `zone`, `upstream` and `failed_upstreams` fields say why.
 
 - `failed to process query from ...: backend query: all backends failed`: the proxy can't reach the upstream.
   - A resolver behind a subnet router needs a route that the router advertises and that is approved. The proxy accepts subnet routes at startup; you'll see `setting RouteAll=true` (or `RouteAll already enabled`) in the log before the tailnet comes up. A `connect: network is unreachable` dial error means no accepted route covers the resolver.
   - A 4via6 route only covers IPv6. The proxy dials the resolver over IPv4, so it needs a plain route like `10.0.0.53/32`, or it has to run inside the site and use `direct://`.
   - The proxy needs a grant to the resolver on port 53.
-- `no backends available`: every upstream is backing off after failures, up to 5 minutes. A restart clears it.
-- `authoritative <name> A: ...`: on a `translateid` rule, an upstream SERVFAIL, REFUSED, or timeout becomes SERVFAIL. NXDOMAIN and empty answers pass through.
-- `query timeout from ...`: the whole query ran out of time.
+- An upstream that failed is tried last for up to 5 minutes. `tsdnsproxy_upstream_in_backoff` shows which.
+- `upstream answered ServerFailure`: on a `translateid` rule, an upstream SERVFAIL, REFUSED, or timeout becomes SERVFAIL. NXDOMAIN and empty answers pass through.
+- `query timeout from ...`: the whole query ran out of time. Raise `-upstream-budget` (default `8s`) if slow upstreams need longer.
+- Every attempt times out although the resolver is up: it may not echo the question in its replies. Try `-validate-replies=false`.
+- `whois <addr>: ...`: the proxy couldn't identify the device. `-require-whois=false` falls back to the proxy's own grants.
 - A rewrite that makes the name too long for DNS.
 
 SERVFAIL is cached for 5 seconds.
@@ -87,7 +89,7 @@ Expected for a translated name. The address is in the AAAA answer. IPv4-only app
 
 ## Nothing answers on port 53
 
-- `-listen-addrs tailscale` listens inside the tailnet node, not on the host. Docker `-p 53:53` doesn't reach it. Add `0.0.0.0` to `-listen-addrs` if non-tailnet clients need it.
+- `-listen-addrs tailscale` listens inside the tailnet node, not on the host. Docker `-p 53:53` doesn't reach it. Add `0.0.0.0` to `-listen-addrs` only if non-tailnet clients on a trusted network need it.
 - The startup log lists what's bound: `listening on 100.64.0.53:53 (UDP)` and `(TCP)`.
 - Devices need a grant to the proxy on both `udp:53` and `tcp:53`. Big answers retry over TCP.
 - `/ready` stays 503 until a listener is up and the node is `Running`.
@@ -95,7 +97,9 @@ Expected for a translated name. The address is in the AAAA answer. IPv4-only app
 ## REFUSED
 
 - `-unmatched=refuse` is set and nothing matched. The debug log shows `refusing <name>: no rule matches`.
-- `refusing <addr>: rate limit`: the device went over `-rate-limit`.
+- `peerapi acl denied`: the device has neither a grant to port 53 on the proxy nor a grant under `-cap-name`.
+- `-refuse-default-upstream` is set and the rule has no `dns`.
+- `tsdnsproxy_refused_total` rises: a device went over `-rate-limit` (default 500 per second). Raise it, or set `0`, for a client that forwards for many users.
 - A `static` or `ipnames` rule with `allowsrc` refuses devices outside it.
 
 When the proxy is overloaded it drops queries instead, and logs `worker pool full`. `-max-inflight` is the limit.
@@ -104,7 +108,7 @@ When the proxy is overloaded it drops queries instead, and logs `worker pool ful
 
 | Cache | How long | Flag |
 | --- | --- | --- |
-| grants per device | `5m` | `-peer-cache-ttl` |
+| grants per device | `1m` | `-peer-cache-ttl` |
 | answers | the answer's TTL, `5s` to `1h` | `-cache-min-ttl`, `-cache-max-ttl` |
 | SERVFAIL | 5 seconds | none |
 | failed upstream | up to 5 minutes | none |
@@ -120,7 +124,7 @@ Restarting the proxy clears all of them. Devices and MagicDNS cache too.
 
 ## Rules file
 
-- A bad file at startup stops the process with `rules file: ...`.
+- A bad file at startup stops the process with `rules file: ...`. `tsdnsproxy check-config` runs the startup checks without starting.
 - Unknown fields are errors in the file, not warnings: `rule home.example.com: unknown field "dnss"`.
 - A bad edit later keeps the old rules and logs `"msg":"rules reload failed"`.
 - A good reload logs `"msg":"reloaded rules"`. The file is checked every 2 seconds, and `SIGHUP` reloads now.

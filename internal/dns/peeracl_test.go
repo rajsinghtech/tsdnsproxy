@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rajsinghtech/tsdnsproxy/internal/config"
+	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
 	"github.com/rajsinghtech/tsdnsproxy/internal/metrics"
 	"go4.org/netipx"
 	"golang.org/x/net/dns/dnsmessage"
@@ -20,10 +21,12 @@ import (
 type aclPeer struct {
 	fakePeer
 	self, peer *tailcfg.Node
+	caps       tailcfg.PeerCapMap
 }
 
-func (p aclPeer) Self() tailcfg.NodeView { return p.self.View() }
-func (p aclPeer) Peer() tailcfg.NodeView { return p.peer.View() }
+func (p aclPeer) PeerCaps() tailcfg.PeerCapMap { return p.caps }
+func (p aclPeer) Self() tailcfg.NodeView       { return p.self.View() }
+func (p aclPeer) Peer() tailcfg.NodeView       { return p.peer.View() }
 
 func aclFilter(t *testing.T, rules ...tailcfg.FilterRule) *filter.Filter {
 	t.Helper()
@@ -164,5 +167,26 @@ func TestPeerMayQueryServicesAndCustomPorts(t *testing.T) {
 		if got := s.peerMayQuery(h, src); got != tc.want {
 			t.Errorf("%s to %s:%d = %v, want %v", tc.listen, tc.dst, tc.port, got, tc.want)
 		}
+	}
+}
+
+func TestPeerMayQueryWithCapability(t *testing.T) {
+	f := aclFilter(t)
+	src := netip.MustParseAddr("100.64.0.2")
+	h := aclPeer{fakePeer: fakePeer{addr: netip.AddrPortFrom(src, 1000)},
+		self: &tailcfg.Node{Addresses: []netip.Prefix{netip.MustParsePrefix("100.64.0.1/32")}},
+		caps: tailcfg.PeerCapMap{grants.DefaultCapName: {`{}`}}}
+	s := &Server{peerFilter: func() *filter.Filter { return f }, GrantParser: grants.NewParser()}
+	if !s.peerMayQuery(h, src) {
+		t.Fatal("capability holder refused")
+	}
+	s.RulesOnly = true
+	if s.peerMayQuery(h, src) {
+		t.Fatal("capability counted with grants off")
+	}
+	s.RulesOnly = false
+	h.caps = tailcfg.PeerCapMap{"example.com/cap/other": {`{}`}}
+	if s.peerMayQuery(h, src) {
+		t.Fatal("unrelated capability counted")
 	}
 }

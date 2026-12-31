@@ -639,7 +639,7 @@ func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Durat
 		return constants.QueryTimeout
 	}
 	unset := backend.Policy{Retries: -1}
-	var d time.Duration
+	var d, floor time.Duration
 	_, grant, found := s.findRule(qname, cfgs)
 	switch {
 	case !found:
@@ -656,11 +656,12 @@ func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Durat
 			}
 		}
 		d = budgeter.QueryBudget(grant.UpstreamPolicy(), servers)
+		floor = grant.UpstreamPolicy().Timeout
 	}
 	d = min(max(d, constants.MinQueryTimeout), constants.MaxQueryTimeout)
 	if capped, ok := s.BackendMgr.(interface{ BudgetCap() time.Duration }); ok {
 		if limit := capped.BudgetCap(); limit > 0 && d > limit {
-			return limit
+			return min(d, max(limit, floor))
 		}
 	}
 	return d
@@ -695,7 +696,7 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		s.recordQuery(via, remote, qname, qtype, rcode, time.Since(start), qerr, explain)
 		if match != nil {
 			s.Metrics.RuleQuery(match.rule, match.kind, rcode)
-			if match.rule == metrics.RuleDefault {
+			if match.rule == metrics.RuleDefault && (match.kind == metrics.RuleDefault || match.kind == "refuse") {
 				s.recordUnmatched(qname, qtype, rcode, host)
 			}
 		}

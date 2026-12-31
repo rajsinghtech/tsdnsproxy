@@ -76,7 +76,7 @@ func (s *Server) Explain(ctx context.Context, req ui.LookupRequest) (ui.Lookup, 
 	switch {
 	case s.answers == nil:
 		out.Cache = "off"
-	case s.answers.peek(newAnswerKey(msg, cfgs, src)):
+	case s.answers.peek(newAnswerKey(msg, cfgs, src)) || s.answers.peek(ednsKey(newAnswerKey(msg, cfgs, src))):
 		out.Cache = "hit"
 	default:
 		out.Cache = "miss"
@@ -96,6 +96,12 @@ func (s *Server) Explain(ctx context.Context, req ui.LookupRequest) (ui.Lookup, 
 	_, out.Answers = answerLines(raw)
 	out.RCode = rcodeOf(raw)
 	return out, nil
+}
+
+// ednsKey is key for a query that carried EDNS.
+func ednsKey(key answerKey) answerKey {
+	key.edns = true
+	return key
 }
 
 func parseQType(s string) (dnsmessage.Type, error) {

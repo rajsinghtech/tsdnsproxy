@@ -25,3 +25,12 @@ func TestLogUnmatchedOmitsCallers(t *testing.T) {
 	cancel()
 	tr.LogEvery(ctx, slog.Default(), time.Hour)
 }
+
+func TestUnmatchedWithoutCallers(t *testing.T) {
+	tr := NewUnmatchedTracker(8).WithoutCallers()
+	tr.Record("www.example.com.", "example.com", "A", "NOERROR", "100.64.0.9", "alice.example.ts.net")
+	r := tr.Report()
+	if r.Names[0].Total != 1 || len(r.Names[0].Callers)+len(r.Suffixes[0].Callers) != 0 {
+		t.Fatalf("report = %+v", r)
+	}
+}
