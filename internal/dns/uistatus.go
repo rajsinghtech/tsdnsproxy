@@ -145,21 +145,20 @@ type queryFacts struct {
 	translate *int
 	cache     string
 	upstreams []string
+
+	failed      []string
+	upstreamErr string
 }
 
 func (s *Server) describeQuery(host, qname string, cfgs []grants.GrantConfig) queryFacts {
-	zone, action, rewrite, backend, source, translate := describeMatch(s.GrantParser, cfgs, qname)
+	zone, action, rewrite, backend, source, translate := s.describeMatch(cfgs, qname)
 	if zone == "" && action == "default" && s.RefuseUnmatched {
 		action, backend = "refuse", ""
 	}
 	peer := s.peerBrief(host)
-	if file, _ := s.fileRules(); zone != "" {
-		for _, rule := range displayRules(file, peer.acl, peer.origin, peer.rulesOnly, ruleOrigin{}) {
-			if rule.Domain == zone {
-				source = rule.Source
-				break
-			}
-		}
+	if zone != "" {
+		file, _, _ := s.Rules.Snapshot()
+		source = ruleSource(file, peer.acl, peer.origin, peer.rulesOnly, zone, source)
 	}
 	return queryFacts{
 		node:      peer.node,
@@ -198,6 +197,18 @@ func (f queryFacts) attrs() []any {
 	return out
 }
 
+// failureAttrs add upstream failures to a SERVFAIL log line.
+func (f queryFacts) failureAttrs(hasErr bool) []any {
+	var out []any
+	if len(f.failed) > 0 {
+		out = append(out, slog.String("failed_upstreams", strings.Join(f.failed, ",")))
+	}
+	if !hasErr && f.upstreamErr != "" {
+		out = append(out, slog.String("err", f.upstreamErr))
+	}
+	return out
+}
+
 func (s *Server) emitQuery(start time.Time, via, qname, qtype, rcode, addr string, explain func() queryFacts) {
 	if s == nil || s.OnQuery == nil || qname == "" {
 		return
@@ -229,19 +240,17 @@ func (s *Server) peerBrief(ip string) *seenPeer {
 	if s == nil {
 		return &seenPeer{}
 	}
-	for _, p := range s.peers().list() {
-		if p.ip == ip || contains(p.addrs, ip) || p.id == ip {
-			return p
-		}
+	if p := s.peers().find(ip); p != nil {
+		return p
 	}
 	return &seenPeer{}
 }
 
-func describeMatch(parser *grants.Parser, cfgs []grants.GrantConfig, qname string) (zone, action, rewrite, backend, source string, translate *int) {
-	if parser == nil {
+func (s *Server) describeMatch(cfgs []grants.GrantConfig, qname string) (zone, action, rewrite, backend, source string, translate *int) {
+	if s.GrantParser == nil {
 		return "", "", "", "", "", nil
 	}
-	domain, grant, ok := parser.FindBestMatch(grants.NormalizeDomain(qname), cfgs)
+	domain, grant, ok := s.findRule(qname, cfgs)
 	if !ok {
 		return "", "default", "", "default", "default", nil
 	}

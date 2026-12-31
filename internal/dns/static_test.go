@@ -115,7 +115,7 @@ func TestStaticExactBeatsZone(t *testing.T) {
 	if !sameAnswers(t, got, []string{"192.0.2.10"}) || calls.Load() != 0 {
 		t.Fatalf("answers %v calls %d", answerText(t, got), calls.Load())
 	}
-	zone, action, _, backend, _, _ := describeMatch(server.GrantParser, cfgs, "app.example.internal.")
+	zone, action, _, backend, _, _ := server.describeMatch(cfgs, "app.example.internal.")
 	if zone != "app.example.internal" || action != "static" || backend != "" {
 		t.Fatalf("describe %s %s %q", zone, action, backend)
 	}

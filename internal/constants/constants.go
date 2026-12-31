@@ -65,4 +65,17 @@ const (
 	DefaultMetricsCallerWindow = 5 * time.Minute
 	// MetricsCallerLimit caps the addresses held for the caller gauge.
 	MetricsCallerLimit = 10000
+	// DefaultMetricsUnmatchedSuffixLimit is the number of unmatched name
+	// suffixes given their own label value.
+	DefaultMetricsUnmatchedSuffixLimit = 64
+	// TailnetMetricsCacheTTL is how long a tailnet status read is reused
+	// across scrapes.
+	TailnetMetricsCacheTTL = 10 * time.Second
+	// TailnetMetricsTimeout bounds one tailnet status read during a scrape.
+	TailnetMetricsTimeout = 2 * time.Second
+	// UnmatchedTrackerLimit caps the names and suffixes kept for /api/unmatched.
+	UnmatchedTrackerLimit = 256
+	// WhoisNegativeTTL is how long a failed whois for an address outside
+	// the tailnet ranges is remembered.
+	WhoisNegativeTTL = 30 * time.Second
 )

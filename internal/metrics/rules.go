@@ -18,35 +18,49 @@ const (
 // Keys are never released, so a reload that renames rules can push new
 // names into RuleOther until the process restarts.
 type ruleLabels struct {
-	limit int
-	mu    sync.RWMutex
-	known map[string]struct{}
+	*cappedLabels
 }
 
 func newRuleLabels(limit int) *ruleLabels {
-	return &ruleLabels{limit: limit, known: map[string]struct{}{}}
+	return &ruleLabels{newCappedLabels(limit)}
 }
 
 func (r *ruleLabels) label(rule string) string {
 	if rule == "" || rule == RuleDefault {
 		return RuleDefault
 	}
-	r.mu.RLock()
-	_, ok := r.known[rule]
-	r.mu.RUnlock()
+	return r.cappedLabels.label(rule)
+}
+
+// cappedLabels keeps the first limit distinct values as label values.
+// Later values share RuleOther. Values are never released.
+type cappedLabels struct {
+	limit int
+	mu    sync.RWMutex
+	known map[string]struct{}
+}
+
+func newCappedLabels(limit int) *cappedLabels {
+	return &cappedLabels{limit: limit, known: map[string]struct{}{}}
+}
+
+func (c *cappedLabels) label(v string) string {
+	c.mu.RLock()
+	_, ok := c.known[v]
+	c.mu.RUnlock()
 	if ok {
-		return rule
+		return v
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.known[rule]; ok {
-		return rule
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.known[v]; ok {
+		return v
 	}
-	if len(r.known) >= r.limit {
+	if len(c.known) >= c.limit {
 		return RuleOther
 	}
-	r.known[rule] = struct{}{}
-	return rule
+	c.known[v] = struct{}{}
+	return v
 }
 
 // callerSet counts distinct client addresses seen within window.

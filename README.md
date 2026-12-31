@@ -215,7 +215,7 @@ flowchart TD
 2. Load that client's rules: grants under `-cap-name`, plus the rules file.
 3. Pick the longest matching domain.
 4. Forward, rewrite, translate, or answer from config.
-5. Cache the answer. Clients with the same rules share cache entries.
+5. Cache the answer. Clients with the same rules share cache entries. Clients with identical grants also share one parsed copy of them, up to about 32 MiB in total.
 6. On UDP, if the answer doesn't fit, set `TC` so the client retries over TCP.
 
 ### PeerAPI access check
@@ -379,6 +379,8 @@ By default a name with no rule goes to the default upstreams. `-unmatched=refuse
 
 Use it when clients should only resolve names you list. If you don't control the tailnet policy, also set `-grants=false`, since anyone who can edit the policy can add rules.
 
+`-log-unmatched 1h` logs the top 100 unmatched names every hour as `unmatched name` lines, with counts since startup and no callers. Use it to see what relies on forwarding without granting auditor access.
+
 Even with `-unmatched=refuse`, some matched rules fall back to the default upstreams. `-refuse-default-upstream` stops that. It has no effect with `-unmatched=forward`.
 
 - A `zone` rule without `fallback` returns its upstream's own NXDOMAIN or empty answer, or SERVFAIL when the upstream fails, so a stale answer can be served.
@@ -445,6 +447,8 @@ A user behind a trusted proxy gets in only with a group the proxy forwards. The 
 
 `GET /api/blocked`, for anyone who can open the page, lists the same blocked keys: `domains`, each with `domain`, `reason` (empty when not set), `source`, `from`, and `priority`, and `default_reason`, the text used when a rule has no reason. Blocks from grants that only other devices hold show under Peers.
 
+`GET /api/unmatched`, for auditors only, lists the names that matched no rule since startup: the top 100 names and top 50 suffixes by query count. Each has `name` or `suffix`, `total`, `nxdomain`, `servfail`, `last_seen`, counts per `qtypes`, and up to 5 recent `callers` (IP and identity). Up to 256 names are tracked. Past that, the name with the fewest queries is dropped, and `evicted` counts the drops.
+
 `/healthz` returns 200 without a login, for proxy health checks.
 
 ### Tailscale Service
@@ -477,14 +481,23 @@ Metrics:
 
 | Metric | What it counts |
 | --- | --- |
-| `tsdnsproxy_queries_total` | queries, by `proto`, `qtype`, `rcode` |
+| `tsdnsproxy_queries_total` | queries, by `proto`, `qtype` (`TypeA`, `TypeAAAA` and other named types, `none`, or `other`), `rcode` |
 | `tsdnsproxy_query_duration_seconds` | time to answer, by `proto` |
-| `tsdnsproxy_upstream_errors_total` | failed upstream asks, by `upstream` |
+| `tsdnsproxy_upstream_errors_total` | failed upstream asks, by `upstream`, `dial_mode` (`tailnet` or `direct`), and `reason`: `timeout`, `network_unreachable`, `connection_refused`, `dial_error`, `eof`, `bad_response`, `servfail` or `refused` (with `-failover-on-rcode`), or `other` |
+| `tsdnsproxy_upstream_requests_total` | attempts against each `upstream`, by `dial_mode` and `result`: the reply rcode (`NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, `OTHER`) or `error` |
+| `tsdnsproxy_upstream_duration_seconds` | time for one attempt, by `upstream` and `dial_mode` |
+| `tsdnsproxy_upstreams_unhealthy` | upstreams in failure backoff now |
+| `tsdnsproxy_upstream_in_backoff` | 1 while an `upstream` is in failure backoff. Lists the default upstreams and any that failed recently |
 | `tsdnsproxy_translations_total` | answers turned into 4via6 addresses, including encoded names |
 | `tsdnsproxy_inflight` | queries being handled now |
+| `tsdnsproxy_max_inflight` | the worker pool size: queries handled at once before new ones are dropped |
 | `tsdnsproxy_refused_total` | queries over the rate limit |
-| `tsdnsproxy_dropped_total` | queries dropped because the proxy was full |
+| `tsdnsproxy_dropped_total` | queries dropped without an answer, by `proto` (`udp`, `tcp`, `peerapi`) and `reason`: `worker_pool_full`, `udp_fit_error`, `write_error`, or `panic` |
 | `tsdnsproxy_cache_hits_total`, `_misses_total`, `_evictions_total`, `_stale_total` | answer cache |
+| `tsdnsproxy_cache_hits_by_kind_total` | cache hits by `kind`: `positive`, `negative` (NXDOMAIN or no records), or `servfail` |
+| `tsdnsproxy_cache_entries`, `tsdnsproxy_cache_capacity` | answers in the cache, and `-cache-size` |
+| `tsdnsproxy_build_info` | `version` and `go_version` labels. Always 1 |
+| `tsdnsproxy_config_info` | `refuse_unmatched` and `grants_enabled` labels (`true` or `false`). Always 1 |
 | `tsdnsproxy_cap_info` | the cap name, in the `cap_name` label. Always 1 |
 | `tsdnsproxy_cap_granted` | 1 when a grant for the cap reaches the node |
 | `tsdnsproxy_rules` | loaded rules, by `source` (`grant` or `file`) |
@@ -492,6 +505,15 @@ Metrics:
 | `tsdnsproxy_rules_parse_errors_total` | rule updates that failed to parse, by `source` |
 | `tsdnsproxy_rule_hits_total` | queries per rule |
 | `tsdnsproxy_rule_nxdomain_total` | NXDOMAIN answers per rule |
+| `tsdnsproxy_rule_responses_total` | answers per rule, by `rcode`: `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `FORMERR`, or `OTHER` |
+| `tsdnsproxy_unmatched_suffix_queries_total` | queries that matched no rule, by `suffix`, `qtype`, and `rcode`. See below |
+| `tsdnsproxy_whois_lookups_total` | caller identity lookups, by `result`: `hit` (cached), `miss_ok`, `miss_err`, or `timeout` |
+| `tsdnsproxy_whois_duration_seconds` | time for identity lookups that missed the cache |
+| `tsdnsproxy_grant_fallback_total` | queries answered without the caller's grants, by `reason`: `whois_err_rules` (rules file only), `whois_err_server_grants` (the proxy node's own grants), or `no_local_client` |
+| `tsdnsproxy_tailnet_route_all` | 1 when the node accepts subnet routes |
+| `tsdnsproxy_tailnet_info` | `backend_state` and `home_derp` labels. Always 1 |
+| `tsdnsproxy_tailnet_peers` | peers in the netmap, by `state`: `online` or `offline` |
+| `tsdnsproxy_tailnet_accepted_routes` | distinct subnet routes accepted from peers |
 | `tsdnsproxy_rule_upstream_errors_total` | upstream asks per rule where every upstream failed |
 | `tsdnsproxy_rule_upstream_duration_seconds` | upstream time per rule |
 | `tsdnsproxy_callers` | client IPs seen in the last 5 minutes, up to 10000 |
@@ -500,9 +522,17 @@ Metrics:
 
 The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `nxdomain`, `service`, `default`, or `refuse`.
 
+The `suffix` of an unmatched name is `single_label` for a name with one label, `in-addr.arpa`, `ip6.arpa`, or `cluster.local` for names under those, and the last two labels otherwise. Past 64 distinct suffixes the rest are counted as `other`. `qtype` is a common type name (`A`, `AAAA`, `PTR`, ...) or `OTHER`.
+
+The tailnet metrics are read from the node at most every 10 seconds. They're missing until the first read succeeds, and keep the last good values if a read fails. A caller whose address isn't a Tailscale IP has its failed identity lookup cached for 30 seconds.
+
 ### Query logs
 
-Logs are JSON on stderr. A query line is `debug` normally, `info` with `-log-queries`, and `warn` for SERVFAIL and REFUSED. With `-log-queries` or `-log-level debug` the line includes the client's node, user, tags, matched rule, action, upstream, and cache result. That includes user logins, so it's off by default.
+Logs are JSON on stderr. A query line is `debug` normally, `info` with `-log-queries`, and `warn` for SERVFAIL. A SERVFAIL line always includes `zone` (the matched rule), `action`, `backend`, `cache`, `upstream`, and when known `failed_upstreams` and `err`. With `-log-queries` or `-log-level debug` the line includes the client's node, user, tags, matched rule, action, upstream, and cache result. That includes user logins, so it's off by default.
+
+REFUSED queries are logged at `info` once per name per `-refusal-log-interval` (default `1m`), with `suppressed` counting that name's refusals since its previous line. `-refusal-log-interval=0` logs every refusal at `warn`. With `-log-queries` or `-log-level debug` every refusal is logged.
+
+Tailscale's backend logs go to `debug`, except a few lines a minute marked `[unexpected]`.
 
 ### All flags
 
@@ -580,6 +610,8 @@ Shown only in `-help-all`:
 | `-detach-whois` | `TSDNSPROXY_DETACH_WHOIS` | `false` |
 | `-normalize-queries` | `TSDNSPROXY_NORMALIZE_QUERIES` | `false` |
 | `-detach-cache-load` | `TSDNSPROXY_DETACH_CACHE_LOAD` | `false` |
+| `-refusal-log-interval` | `TSDNSPROXY_REFUSAL_LOG_INTERVAL` | `1m` |
+| `-log-unmatched` | `TSDNSPROXY_LOG_UNMATCHED` | `0` (off) |
 | `-unknown-env` | `TSDNSPROXY_UNKNOWN_ENV` | `warn` |
 | `-refuse-default-upstream` | `TSDNSPROXY_REFUSE_DEFAULT_UPSTREAM` | `false` |
 | `-last-good-per-rule` | `TSDNSPROXY_LAST_GOOD_PER_RULE` | `false` |
@@ -589,6 +621,7 @@ Shown only in `-help-all`:
 
 ```bash
 go test -race ./...
+go test -run XXX -bench CachedQuery ./internal/dns
 golangci-lint run
 docker build -t tsdnsproxy:dev .
 ```

@@ -127,7 +127,7 @@ func TestRuleKindAgreesAcrossReports(t *testing.T) {
 		if got := s.matchRule(name, cfgs).kind; got != want {
 			t.Errorf("%s: metrics kind %q, want %q", name, got, want)
 		}
-		if _, action, _, _, _, _ := describeMatch(s.GrantParser, cfgs, name); action != want {
+		if _, action, _, _, _, _ := s.describeMatch(cfgs, name); action != want {
 			t.Errorf("%s: query log action %q, want %q", name, action, want)
 		}
 	}

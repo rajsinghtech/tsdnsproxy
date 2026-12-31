@@ -4,6 +4,7 @@ package metrics
 import (
 	"net/http"
 	"net/netip"
+	"runtime"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,26 +15,40 @@ import (
 // Metrics is a private Prometheus registry for one process.
 type Metrics struct {
 	reg          *prometheus.Registry
-	extra        extraMetrics
 	queries      *prometheus.CounterVec
 	latency      *prometheus.HistogramVec
 	upstreamErrs *prometheus.CounterVec
 	translations prometheus.Counter
 	inflight     prometheus.Gauge
 	refused      prometheus.Counter
-	dropped      prometheus.Counter
+	dropped      *prometheus.CounterVec
 	cacheHits    prometheus.Counter
+	cacheHitKind *prometheus.CounterVec
 	cacheMisses  prometheus.Counter
 	cacheEvicts  prometheus.Counter
 	cacheStale   prometheus.Counter
 	parseErrs    *prometheus.CounterVec
 
+	buildInfo   *prometheus.GaugeVec
+	configInfo  *prometheus.GaugeVec
+	maxInflight prometheus.Gauge
+
+	whoisLookups  *prometheus.CounterVec
+	whoisDuration prometheus.Histogram
+	grantFallback *prometheus.CounterVec
+
+	suffixes  *cappedLabels
+	unmatched *prometheus.CounterVec
+
 	rules            *ruleLabels
 	callers          *callerSet
 	ruleHits         *prometheus.CounterVec
 	ruleNXDomain     *prometheus.CounterVec
+	ruleResponses    *prometheus.CounterVec
 	ruleUpstreamErrs *prometheus.CounterVec
 	ruleUpstreamDur  *prometheus.HistogramVec
+
+	extra extraMetrics
 }
 
 // Options bounds the per-rule and caller metrics. Zero values use the defaults.
@@ -43,6 +58,12 @@ type Options struct {
 	RuleLimit int
 	// CallerWindow is how long a client address counts toward tsdnsproxy_callers.
 	CallerWindow time.Duration
+	// UnmatchedSuffixLimit is the number of distinct suffixes that get their
+	// own label value on tsdnsproxy_unmatched_suffix_queries_total. Further
+	// suffixes are labeled SuffixOther.
+	UnmatchedSuffixLimit int
+	// Version is reported on tsdnsproxy_build_info. Empty means "dev".
+	Version string
 }
 
 // New registers the proxy metrics.
@@ -53,12 +74,19 @@ func New(opts Options) *Metrics {
 	if opts.CallerWindow <= 0 {
 		opts.CallerWindow = constants.DefaultMetricsCallerWindow
 	}
+	if opts.UnmatchedSuffixLimit <= 0 {
+		opts.UnmatchedSuffixLimit = constants.DefaultMetricsUnmatchedSuffixLimit
+	}
+	if opts.Version == "" {
+		opts.Version = "dev"
+	}
 	reg := prometheus.NewRegistry()
 	ruleLabelNames := []string{"rule", "kind"}
 	m := &Metrics{
-		reg:     reg,
-		rules:   newRuleLabels(opts.RuleLimit),
-		callers: newCallerSet(opts.CallerWindow, constants.MetricsCallerLimit),
+		reg:      reg,
+		rules:    newRuleLabels(opts.RuleLimit),
+		suffixes: newCappedLabels(opts.UnmatchedSuffixLimit),
+		callers:  newCallerSet(opts.CallerWindow, constants.MetricsCallerLimit),
 		ruleHits: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tsdnsproxy_rule_hits_total",
 			Help: "Queries answered under each rule. rule is the configured key, default when nothing matched, or other past the rule limit.",
@@ -67,6 +95,14 @@ func New(opts Options) *Metrics {
 			Name: "tsdnsproxy_rule_nxdomain_total",
 			Help: "NXDOMAIN answers under each rule.",
 		}, ruleLabelNames),
+		ruleResponses: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_rule_responses_total",
+			Help: "Answers under each rule by rcode: NOERROR, NXDOMAIN, SERVFAIL, REFUSED, FORMERR, or OTHER.",
+		}, []string{"rule", "kind", "rcode"}),
+		unmatched: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_unmatched_suffix_queries_total",
+			Help: "Queries that matched no rule, by the last two labels of the name, qtype, and rcode. suffix is other past the suffix limit.",
+		}, []string{"suffix", "qtype", "rcode"}),
 		ruleUpstreamErrs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tsdnsproxy_rule_upstream_errors_total",
 			Help: "Upstream asks under each rule where every upstream failed.",
@@ -87,8 +123,8 @@ func New(opts Options) *Metrics {
 		}, []string{"proto"}),
 		upstreamErrs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tsdnsproxy_upstream_errors_total",
-			Help: "Failed queries to an upstream DNS server.",
-		}, []string{"upstream"}),
+			Help: "Failed queries to an upstream DNS server, by dial_mode (tailnet or direct) and reason.",
+		}, []string{"upstream", "dial_mode", "reason"}),
 		translations: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tsdnsproxy_translations_total",
 			Help: "Answers rewritten to a 4via6 address or an encoded-name AAAA.",
@@ -101,14 +137,18 @@ func New(opts Options) *Metrics {
 			Name: "tsdnsproxy_refused_total",
 			Help: "Queries refused by the rate limit.",
 		}),
-		dropped: prometheus.NewCounter(prometheus.CounterOpts{
+		dropped: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tsdnsproxy_dropped_total",
-			Help: "Queries dropped because the worker pool was full.",
-		}),
+			Help: "Queries dropped or not answered as sent, by proto (udp, tcp, peerapi) and reason (worker_pool_full, udp_fit_error, write_error, panic).",
+		}, []string{"proto", "reason"}),
 		cacheHits: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tsdnsproxy_cache_hits_total",
 			Help: "DNS answers served from the response cache.",
 		}),
+		cacheHitKind: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_cache_hits_by_kind_total",
+			Help: "DNS answers served from the response cache, by kind: positive, negative (NXDOMAIN or no data), or servfail.",
+		}, []string{"kind"}),
 		cacheMisses: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tsdnsproxy_cache_misses_total",
 			Help: "DNS answers that were not in the response cache.",
@@ -121,6 +161,31 @@ func New(opts Options) *Metrics {
 			Name: "tsdnsproxy_cache_stale_total",
 			Help: "Expired DNS answers served because a refresh failed or was slow.",
 		}),
+		buildInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tsdnsproxy_build_info",
+			Help: "Build version and Go version. The value is always 1.",
+		}, []string{"version", "go_version"}),
+		configInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tsdnsproxy_config_info",
+			Help: "Configuration that changes query handling. The value is always 1.",
+		}, []string{"refuse_unmatched", "grants_enabled"}),
+		maxInflight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tsdnsproxy_max_inflight",
+			Help: "Worker pool size: queries handled at once before new ones are dropped.",
+		}),
+		whoisLookups: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_whois_lookups_total",
+			Help: "Caller whois lookups by result: hit (served from cache, including a remembered failure), miss_ok, miss_err, or timeout.",
+		}, []string{"result"}),
+		whoisDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "tsdnsproxy_whois_duration_seconds",
+			Help:    "Time for one whois call to the tailnet client, on a cache miss.",
+			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5},
+		}),
+		grantFallback: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tsdnsproxy_grant_fallback_total",
+			Help: "Queries whose caller rules could not come from whois, by reason: whois_err_rules (rules file used), whois_err_server_grants (proxy's own grants used), or no_local_client.",
+		}, []string{"reason"}),
 	}
 	m.parseErrs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "tsdnsproxy_rules_parse_errors_total",
@@ -130,10 +195,35 @@ func New(opts Options) *Metrics {
 		Name: "tsdnsproxy_callers",
 		Help: "Distinct client addresses that sent a query within the caller window. Capped at 10000 addresses.",
 	}, func() float64 { return float64(m.callers.count()) })
-	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts, m.cacheStale,
-		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, m.parseErrs, callers)
+	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheHitKind, m.cacheMisses, m.cacheEvicts, m.cacheStale,
+		m.ruleHits, m.ruleNXDomain, m.ruleResponses, m.ruleUpstreamErrs, m.ruleUpstreamDur, m.parseErrs, callers, m.unmatched,
+		m.buildInfo, m.configInfo, m.maxInflight, m.whoisLookups, m.whoisDuration, m.grantFallback)
 	m.extra = newExtraMetrics(reg)
+	m.buildInfo.WithLabelValues(opts.Version, runtime.Version()).Set(1)
+	m.preinit()
 	return m
+}
+
+// preinit creates the labeled series that dashboards expect, so they read 0
+// instead of no data before the first event.
+func (m *Metrics) preinit() {
+	for _, source := range []string{"grant", "file"} {
+		m.parseErrs.WithLabelValues(source)
+	}
+	for _, proto := range []string{ProtoUDP, ProtoTCP, ProtoPeerAPI} {
+		for _, reason := range []string{DropWorkerPoolFull, DropUDPFit, DropWriteError, DropPanic} {
+			m.dropped.WithLabelValues(proto, reason)
+		}
+	}
+	for _, kind := range []string{CacheHitPositive, CacheHitNegative, CacheHitServfail} {
+		m.cacheHitKind.WithLabelValues(kind)
+	}
+	for _, result := range []string{WhoisHit, WhoisMissOK, WhoisMissErr, WhoisTimeout} {
+		m.whoisLookups.WithLabelValues(result)
+	}
+	for _, reason := range []string{FallbackWhoisRules, FallbackWhoisServerGrants, FallbackNoLocalClient} {
+		m.grantFallback.WithLabelValues(reason)
+	}
 }
 
 // GrantView is the grant capability and rule counts read at scrape time.
@@ -225,9 +315,7 @@ func (m *Metrics) Query(proto, qtype, rcode string, d time.Duration) {
 	if m == nil {
 		return
 	}
-	if qtype == "" {
-		qtype = "none"
-	}
+	qtype = queryTypeLabel(qtype)
 	if rcode == "" {
 		rcode = "none"
 	}
@@ -235,12 +323,19 @@ func (m *Metrics) Query(proto, qtype, rcode string, d time.Duration) {
 	m.latency.WithLabelValues(proto).Observe(d.Seconds())
 }
 
-// UpstreamError records one failed upstream exchange.
-func (m *Metrics) UpstreamError(upstream string) {
+// UpstreamError records one failed upstream exchange. dialMode is tailnet
+// or direct, and reason is one of the backend error classes.
+func (m *Metrics) UpstreamError(upstream, dialMode, reason string) {
 	if m == nil || upstream == "" {
 		return
 	}
-	m.upstreamErrs.WithLabelValues(upstream).Inc()
+	if dialMode == "" {
+		dialMode = "direct"
+	}
+	if reason == "" {
+		reason = "other"
+	}
+	m.upstreamErrs.WithLabelValues(upstream, dialMode, reason).Inc()
 }
 
 // Translation records one synthesized or translated address.
@@ -267,20 +362,45 @@ func (m *Metrics) Refused() {
 	m.refused.Inc()
 }
 
-// Dropped records one query that found the worker pool full.
-func (m *Metrics) Dropped() {
+// Drop protocols and reasons for Dropped.
+const (
+	ProtoUDP     = "udp"
+	ProtoTCP     = "tcp"
+	ProtoPeerAPI = "peerapi"
+
+	DropWorkerPoolFull = "worker_pool_full"
+	DropUDPFit         = "udp_fit_error"
+	DropWriteError     = "write_error"
+	DropPanic          = "panic"
+)
+
+// Dropped records one query that was dropped, or not answered as sent.
+// proto is udp, tcp, or peerapi, and reason is one of the Drop constants.
+func (m *Metrics) Dropped(proto, reason string) {
 	if m == nil {
 		return
 	}
-	m.dropped.Inc()
+	m.dropped.WithLabelValues(proto, reason).Inc()
 }
 
-// CacheHit records one answer served from the response cache.
-func (m *Metrics) CacheHit() {
+// Cache hit kinds for CacheHit.
+const (
+	CacheHitPositive = "positive"
+	CacheHitNegative = "negative"
+	CacheHitServfail = "servfail"
+)
+
+// CacheHit records one answer served from the response cache. kind is
+// positive, negative, or servfail.
+func (m *Metrics) CacheHit(kind string) {
 	if m == nil {
 		return
 	}
 	m.cacheHits.Inc()
+	if kind == "" {
+		kind = CacheHitPositive
+	}
+	m.cacheHitKind.WithLabelValues(kind).Inc()
 }
 
 // CacheMiss records one answer that was not already cached.
@@ -313,6 +433,78 @@ func (m *Metrics) RuleQuery(rule, kind, rcode string) {
 	if rcode == "NXDOMAIN" {
 		m.ruleNXDomain.WithLabelValues(rule, kind).Inc()
 	}
+	m.ruleResponses.WithLabelValues(rule, kind, RcodeBucket(rcode)).Inc()
+}
+
+// UnmatchedQuery records one query that matched no rule, under the bounded
+// suffix of qname.
+func (m *Metrics) UnmatchedQuery(qname, qtype, rcode string) {
+	if m == nil {
+		return
+	}
+	suffix := m.suffixes.label(UnmatchedSuffix(qname))
+	m.unmatched.WithLabelValues(suffix, QTypeBucket(qtype), RcodeBucket(rcode)).Inc()
+}
+
+// ConfigView is the configuration reported on tsdnsproxy_config_info and
+// tsdnsproxy_max_inflight.
+type ConfigView struct {
+	RefuseUnmatched bool
+	GrantsEnabled   bool
+	MaxInflight     int
+}
+
+// SetConfig records the running configuration. A later call replaces it.
+func (m *Metrics) SetConfig(c ConfigView) {
+	if m == nil {
+		return
+	}
+	m.configInfo.Reset()
+	m.configInfo.WithLabelValues(boolLabel(c.RefuseUnmatched), boolLabel(c.GrantsEnabled)).Set(1)
+	m.maxInflight.Set(float64(c.MaxInflight))
+}
+
+func boolLabel(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// Whois lookup results for WhoisLookup.
+const (
+	WhoisHit     = "hit"
+	WhoisMissOK  = "miss_ok"
+	WhoisMissErr = "miss_err"
+	WhoisTimeout = "timeout"
+)
+
+// WhoisLookup records one caller whois. d is the time spent in the tailnet
+// client and is only observed when the lookup was not served from cache.
+func (m *Metrics) WhoisLookup(result string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.whoisLookups.WithLabelValues(result).Inc()
+	if result != WhoisHit {
+		m.whoisDuration.Observe(d.Seconds())
+	}
+}
+
+// Grant fallback reasons for GrantFallback.
+const (
+	FallbackWhoisRules        = "whois_err_rules"
+	FallbackWhoisServerGrants = "whois_err_server_grants"
+	FallbackNoLocalClient     = "no_local_client"
+)
+
+// GrantFallback records one query whose rules did not come from the
+// caller's whois.
+func (m *Metrics) GrantFallback(reason string) {
+	if m == nil {
+		return
+	}
+	m.grantFallback.WithLabelValues(reason).Inc()
 }
 
 // RuleUpstream records one upstream ask made for rule.

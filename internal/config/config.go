@@ -69,6 +69,8 @@ type Config struct {
 	LastGoodPerRule       bool
 	RefuseDefaultUpstream bool
 	UnknownEnv            string
+	LogUnmatched          time.Duration
+	RefusalLogInterval    time.Duration
 	MetricsRuleLimit      int
 
 	UpstreamBudget   time.Duration

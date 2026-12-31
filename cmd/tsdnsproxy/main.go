@@ -35,6 +35,7 @@ import (
 	"tailscale.com/ipn/store"
 	_ "tailscale.com/ipn/store/kubestore" // registers the kube: state store; no build tag, so -tags netgo keeps it
 	"tailscale.com/tsnet"
+	"tailscale.com/types/logger"
 
 	// Links tsnet's workload identity federation (ClientID + IDToken).
 	_ "tailscale.com/feature/identityfederation"
@@ -217,7 +218,12 @@ func main() {
 		return health.GrantStatus{CapName: st.CapName, Checked: st.Checked, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules,
 			FileError: fileErr, GrantErrorPeers: peers, GrantError: grantErr}
 	}}
-	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit})
+	proxyMetrics := metrics.New(metrics.Options{RuleLimit: cfg.MetricsRuleLimit, Version: version})
+	maxInflight := cfg.MaxInflight
+	if maxInflight <= 0 {
+		maxInflight = constants.WorkerPoolSize
+	}
+	proxyMetrics.SetConfig(metrics.ConfigView{RefuseUnmatched: cfg.RefuseUnmatched(), GrantsEnabled: cfg.Grants, MaxInflight: maxInflight})
 	proxyMetrics.WatchGrants(func() metrics.GrantView {
 		st := grantCheck.Status()
 		fileErr, _ := rules.LastError()
@@ -278,7 +284,7 @@ func main() {
 	s := &tsnet.Server{
 		Dir:      cfg.StateDir,
 		Hostname: cfg.Hostname,
-		Logf:     logf(verbose),
+		Logf:     tsnetLogf(verbose),
 	}
 
 	if cfg.AdvertiseTags != "" {
@@ -344,7 +350,7 @@ func main() {
 		}
 	}
 
-	whoisCache := cache.NewWhoisCache(cfg.PeerCacheTTL)
+	whoisCache := cache.NewWhoisCacheWithNegative(cfg.PeerCacheTTL, constants.WhoisNegativeTTL)
 	grantCache := cache.NewGrantCache(cfg.PeerCacheTTL)
 	defer whoisCache.Close()
 	defer grantCache.Close()
@@ -361,6 +367,7 @@ func main() {
 	}
 	defer backendMgr.Close()
 	backendMgr.SetRecorder(proxyMetrics)
+	proxyMetrics.WatchUpstreams(backendMgr.BackoffState)
 	backendMgr.SetPolicy(backend.Policy{Timeout: cfg.UpstreamTimeout, Retries: cfg.UpstreamRetries})
 	backendMgr.SetOptions(backend.Options{
 		RCodeFailover:   cfg.FailoverOnRCode,
@@ -393,6 +400,7 @@ func main() {
 		Rules:                 rules,
 		RulesOnly:             !cfg.Grants,
 		RefuseUnmatched:       cfg.RefuseUnmatched(),
+		RefusalLogInterval:    cfg.RefusalLogInterval,
 		RefuseDefaultUpstream: cfg.RefuseDefaultUpstream,
 		LastGoodPerRule:       cfg.LastGoodPerRule,
 		PeerAPIACL:            cfg.PeerAPIACL,
@@ -414,6 +422,13 @@ func main() {
 	dnsServer.DetachWhois = cfg.DetachWhois
 	dnsServer.NormalizeQueries = cfg.NormalizeQueries
 	dnsServer.DetachCacheLoad = cfg.DetachCacheLoad
+	if cfg.UIAddr != "" || cfg.LogUnmatched > 0 {
+		dnsServer.Unmatched = ui.NewUnmatchedTracker(constants.UnmatchedTrackerLimit)
+	}
+	if cfg.LogUnmatched > 0 {
+		go dnsServer.Unmatched.LogEvery(ctx, slog.Default(), cfg.LogUnmatched)
+	}
+	proxyMetrics.WatchAnswerCache(dnsServer.AnswerCacheUsage)
 	grantErrorsFn := dnsServer.GrantParseErrors
 	grantErrors.Store(&grantErrorsFn)
 	var queryLog *ui.Ring
@@ -462,6 +477,17 @@ func main() {
 		}
 	}
 	dnsServer.SetLocalClient(lc)
+	proxyMetrics.WatchTailnet(func(ctx context.Context) (metrics.TailnetView, error) {
+		st, err := lc.Status(ctx)
+		if err != nil {
+			return metrics.TailnetView{}, err
+		}
+		prefs, err := lc.GetPrefs(ctx)
+		if err != nil {
+			return metrics.TailnetView{}, err
+		}
+		return metrics.TailnetViewFrom(st, prefs), nil
+	})
 	// Up returns once the backend is Running, so the first netmap is in.
 	grantCheck.Fetch = lc.DebugPacketFilterRules
 	go grantCheck.Run(ctx)
@@ -472,6 +498,7 @@ func main() {
 			Peers:             dnsServer.UIPeers,
 			Lookup:            dnsServer.Explain,
 			History:           queryLog,
+			Unmatched:         dnsServer.Unmatched,
 			Viewers:           cfg.UIViewers,
 			Auditors:          cfg.UIAuditors,
 			TrustedProxyTags:  cfg.UITrustedProxyTags,
@@ -542,7 +569,7 @@ func main() {
 		if err != nil {
 			return false, s.Hostname
 		}
-		st, err := client.Status(ctx)
+		st, err := client.StatusWithoutPeers(ctx)
 		if err != nil || st == nil || st.BackendState != "Running" {
 			return false, s.Hostname
 		}
@@ -650,13 +677,51 @@ func logGrantCap(name string, useGrants bool) {
 
 func logf(debug bool) func(format string, args ...any) {
 	return func(format string, args ...any) {
-		msg := fmt.Sprintf(format, args...)
-		if strings.Contains(format, "[v]") || strings.Contains(format, "[DEBUG]") {
-			if debug {
-				slog.Debug(msg)
-			}
+		level := logfLevel(format)
+		if level == slog.LevelDebug && !debug {
 			return
 		}
-		slog.Info(msg)
+		slog.Log(context.Background(), level, fmt.Sprintf(format, args...))
+	}
+}
+
+// logfLevel picks the level of a printf-style line from its format.
+func logfLevel(format string) slog.Level {
+	switch {
+	case strings.Contains(format, "[v]") || strings.Contains(format, "[v1]") || strings.Contains(format, "[v2]") || strings.Contains(format, "[DEBUG]"):
+		return slog.LevelDebug
+	case strings.HasPrefix(format, "panic "):
+		return slog.LevelError
+	case strings.HasPrefix(format, "authoritative "):
+		// The SERVFAIL query line carries the same error with its rule.
+		return slog.LevelDebug
+	}
+	if strings.HasPrefix(format, "failed to close ") {
+		// Listeners are closed twice on shutdown.
+		return slog.LevelInfo
+	}
+	for _, prefix := range []string{"warning:", "failed ", "dropping ", "query timeout", "rejecting ", "timeout ", "read packet:",
+		"refresh server grants:", "invalid message length", "peerapi write ", "%s accept:", "service vips: watch:"} {
+		if strings.HasPrefix(format, prefix) {
+			return slog.LevelWarn
+		}
+	}
+	return slog.LevelInfo
+}
+
+// tsnetLogf sends tsnet's verbose backend logs to debug. Lines Tailscale
+// marks [unexpected] stay visible, rate limited.
+func tsnetLogf(debug bool) func(format string, args ...any) {
+	warn := logger.RateLimitedFn(func(format string, args ...any) {
+		slog.Warn(fmt.Sprintf(format, args...))
+	}, time.Minute, 3, 100)
+	return func(format string, args ...any) {
+		if !debug && strings.Contains(format, "[unexpected]") {
+			warn(format, args...)
+			return
+		}
+		if debug {
+			slog.Debug(fmt.Sprintf(format, args...))
+		}
 	}
 }

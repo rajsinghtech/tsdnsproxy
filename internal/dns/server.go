@@ -28,6 +28,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/tsnet"
 	"tailscale.com/wgengine/filter"
 )
@@ -71,6 +72,8 @@ type Server struct {
 	// RefuseUnmatched answers REFUSED for a name that matches no rule
 	// instead of forwarding it to the default upstreams.
 	RefuseUnmatched bool
+	// RefusalLogInterval samples REFUSED log lines per name. Zero logs each at warn.
+	RefusalLogInterval time.Duration
 	// RefuseDefaultUpstream keeps matched rules off the default upstreams
 	// when RefuseUnmatched is also set.
 	RefuseDefaultUpstream bool
@@ -131,11 +134,15 @@ type Server struct {
 	Started time.Time
 	// HistoryLimit is the configured query log size. Zero means the log is off.
 	HistoryLimit int
+	// Unmatched counts names that matched no rule for /api/unmatched. It may be nil.
+	Unmatched *ui.UnmatchedTracker
 
 	lastGood lastGoodGrants
+	ruleSets ruleSets
 
 	peerACLLog  logSampler
 	peerTargets *peerACLTargets
+	refusalLog  logSampler
 	// peerFilter replaces the node packet filter in tests.
 	peerFilter func() *filter.Filter
 
@@ -394,7 +401,7 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) error {
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
 
-		if !s.acquire() {
+		if !s.acquire(metrics.ProtoUDP) {
 			s.Logf("dropping UDP query from %s: worker pool full", addr)
 			continue
 		}
@@ -402,6 +409,7 @@ func (s *Server) serveUDP(ctx context.Context, pc net.PacketConn) error {
 		go func() {
 			defer func() {
 				if rec := recover(); rec != nil {
+					s.Metrics.Dropped(metrics.ProtoUDP, metrics.DropPanic)
 					s.Logf("panic in udp listener: %v\n%s", rec, debug.Stack())
 				}
 				s.release()
@@ -479,7 +487,7 @@ func (s *Server) serveAccept(ctx context.Context, label, via string, listener ne
 			continue
 		}
 
-		if !s.acquire() {
+		if !s.acquire(metrics.ProtoTCP) {
 			s.Logf("dropping %s connection from %s: worker pool full", label, conn.RemoteAddr())
 			if err := conn.Close(); err != nil {
 				s.Logf("failed to close connection: %v", err)
@@ -490,6 +498,7 @@ func (s *Server) serveAccept(ctx context.Context, label, via string, listener ne
 		go func() {
 			defer func() {
 				if rec := recover(); rec != nil {
+					s.Metrics.Dropped(metrics.ProtoTCP, metrics.DropPanic)
 					s.Logf("panic in %s listener: %v\n%s", label, rec, debug.Stack())
 				}
 				s.release()
@@ -588,14 +597,29 @@ func (s *Server) untrackListener() {
 	}
 }
 
-func (s *Server) acquire() bool {
+// acquire takes a worker slot. proto is udp, tcp, or peerapi and labels the
+// drop when the pool is full.
+func (s *Server) acquire(proto string) bool {
 	select {
 	case s.workerPool <- struct{}{}:
 		s.Metrics.Inflight(1)
 		return true
 	default:
-		s.Metrics.Dropped()
+		s.Metrics.Dropped(proto, metrics.DropWorkerPoolFull)
 		return false
+	}
+}
+
+// dropProto maps a listener path to the proto label on dropped queries.
+// Tailscale Service listeners are TCP.
+func dropProto(via string) string {
+	switch via {
+	case "udp":
+		return metrics.ProtoUDP
+	case "peerapi":
+		return metrics.ProtoPeerAPI
+	default:
+		return metrics.ProtoTCP
 	}
 }
 
@@ -614,13 +638,9 @@ func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Durat
 	if !ok {
 		return constants.QueryTimeout
 	}
-	parser := s.GrantParser
-	if parser == nil {
-		parser = grants.NewParser()
-	}
 	unset := backend.Policy{Retries: -1}
 	var d time.Duration
-	_, grant, found := parser.FindBestMatch(grants.NormalizeDomain(qname), cfgs)
+	_, grant, found := s.findRule(qname, cfgs)
 	switch {
 	case !found:
 		d = budgeter.QueryBudget(unset, 0)
@@ -666,6 +686,8 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 				f := s.describeQuery(host, qname, grantCfgs)
 				f.cache = cacheState
 				f.upstreams = trace.Upstreams()
+				f.failed = trace.Failed()
+				f.upstreamErr = trace.Err()
 				facts = &f
 			}
 			return *facts
@@ -673,6 +695,9 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		s.recordQuery(via, remote, qname, qtype, rcode, time.Since(start), qerr, explain)
 		if match != nil {
 			s.Metrics.RuleQuery(match.rule, match.kind, rcode)
+			if match.rule == metrics.RuleDefault {
+				s.recordUnmatched(qname, qtype, rcode, host)
+			}
 		}
 		s.emitQuery(start, via, qname, qtype, rcode, host, explain)
 	}()
@@ -693,6 +718,7 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		if rec == nil {
 			return
 		}
+		s.Metrics.Dropped(dropProto(via), metrics.DropPanic)
 		s.Logf("panic handling %s query from %v: %v\n%s", via, addr, rec, debug.Stack())
 		if rcode == "" {
 			rcode = "SERVFAIL"
@@ -733,7 +759,11 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	if !s.limiter.allow(addr.String()) {
 		rcode = "REFUSED"
 		s.Metrics.Refused()
-		s.Logf("refusing %s: rate limit", addr)
+		if s.RefusalLogInterval > 0 {
+			s.Logf("[v] refusing %s: rate limit", addr)
+		} else {
+			s.Logf("refusing %s: rate limit", addr)
+		}
 		s.sendError(pc, addr, &msg, dnsmessage.RCodeRefused)
 		return
 	}
@@ -772,6 +802,9 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	if via == "udp" {
 		fitted, ferr := fitUDP(&msg, response, s.MaxUDP)
 		if ferr != nil {
+			rcode = "SERVFAIL"
+			qerr = ferr
+			s.Metrics.Dropped(metrics.ProtoUDP, metrics.DropUDPFit)
 			s.Logf("failed to fit udp response: %v", ferr)
 			s.sendError(pc, addr, &msg, dnsmessage.RCodeServerFailure)
 			return
@@ -783,6 +816,7 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	// Send response
 	if _, err := pc.WriteTo(response, addr); err != nil {
 		qerr = err
+		s.Metrics.Dropped(dropProto(via), metrics.DropWriteError)
 		s.Logf("failed to send response to %s: %v", addr, err)
 	} else {
 		responded = true
@@ -807,8 +841,19 @@ func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Du
 	if s.LogQueries {
 		level = slog.LevelInfo
 	}
-	if err != nil || rcode == "SERVFAIL" || rcode == "REFUSED" {
+	verbose := s.LogQueries || logger.Enabled(ctx, slog.LevelDebug)
+	sampled, held := false, 0
+	switch {
+	case err != nil || rcode == "SERVFAIL":
 		level = slog.LevelWarn
+	case rcode == "REFUSED" && s.RefusalLogInterval <= 0:
+		level = slog.LevelWarn
+	case rcode == "REFUSED" && !verbose:
+		ok, n := s.refusalLog.allow(strings.ToLower(name), s.RefusalLogInterval, time.Now())
+		if !ok {
+			return
+		}
+		level, sampled, held = slog.LevelInfo, true, n
 	}
 	if !logger.Enabled(ctx, level) {
 		return
@@ -824,8 +869,28 @@ func (s *Server) recordQuery(proto, remote, name, qtype, rcode string, d time.Du
 	if err != nil {
 		attrs = append(attrs, slog.String("err", err.Error()))
 	}
-	if explain != nil && name != "" && (s.LogQueries || logger.Enabled(ctx, slog.LevelDebug)) {
-		attrs = append(attrs, explain().attrs()...)
+	if sampled {
+		attrs = append(attrs, slog.Int("suppressed", held))
+	}
+	if explain != nil && name != "" {
+		switch {
+		case verbose:
+			f := explain()
+			attrs = append(attrs, f.attrs()...)
+			if rcode == "SERVFAIL" {
+				attrs = append(attrs, f.failureAttrs(err != nil)...)
+			}
+		case rcode == "SERVFAIL":
+			f := explain()
+			attrs = append(attrs,
+				slog.String("zone", f.zone),
+				slog.String("action", f.action),
+				slog.String("backend", f.backend),
+				slog.String("cache", f.cache),
+				slog.String("upstream", strings.Join(f.upstreams, ",")),
+			)
+			attrs = append(attrs, f.failureAttrs(err != nil)...)
+		}
 	}
 	logger.Log(ctx, level, "query", attrs...)
 }
@@ -852,6 +917,8 @@ func rcodeOf(raw []byte) string {
 	}
 }
 
+// getGrantsForSource returns the caller's rules. The result is shared and
+// must not be modified.
 func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.GrantConfig, error) {
 	// Extract IP from address
 	host, _, err := net.SplitHostPort(addr)
@@ -859,37 +926,53 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 		return nil, fmt.Errorf("parse address: %w", err)
 	}
 
-	fileRules, hasRules := s.fileRules()
+	fileRules, fileSum, hasRules := s.Rules.Snapshot()
 
 	// Get whois info atomically to prevent duplicate lookups.
 	// A rules file does not need whois to authorize the query, but the caller is still logged.
 	lc := s.currentClient()
 	if lc == nil {
+		s.Metrics.GrantFallback(metrics.FallbackNoLocalClient)
 		return nil, fmt.Errorf("no local client")
 	}
 	var whois *apitype.WhoIsResponse
 	if s.DetachWhois {
+		hit := s.WhoisCache.Hit(host)
 		whois, err = s.WhoisCache.GetOrSetDetached(ctx, host, 5*time.Second, func(whoisCtx context.Context) (*apitype.WhoIsResponse, error) {
-			return lc.WhoIs(whoisCtx, host)
+			start := time.Now()
+			resp, err := lc.WhoIs(whoisCtx, host)
+			s.Metrics.WhoisLookup(whoisResult(true, err), time.Since(start))
+			return resp, err
 		})
+		if hit {
+			s.Metrics.WhoisLookup(metrics.WhoisHit, 0)
+		}
 	} else {
+		var loaded bool
+		var lookup time.Duration
 		whois, err = s.WhoisCache.GetOrSet(host, func() (*apitype.WhoIsResponse, error) {
-			// Perform whois lookup with timeout
+			loaded = true
+			start := time.Now()
 			whoisCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			return lc.WhoIs(whoisCtx, host)
+			resp, err := lc.WhoIs(whoisCtx, host)
+			lookup = time.Since(start)
+			return resp, err
 		})
+		s.Metrics.WhoisLookup(whoisResult(loaded, err), lookup)
 	}
 	if err != nil {
 		if s.RequireWhois && (!hasRules || !s.RulesOnly) && !onHostListener(ctx) && s.tailnetSource(host) {
 			return nil, fmt.Errorf("whois %s: %w", host, err)
 		}
 		if hasRules {
+			s.Metrics.GrantFallback(metrics.FallbackWhoisRules)
 			s.Logf("[v] whois failed for %s (%v), using rules file", host, err)
 			s.notePeer(host, nil, nil, "rules", s.RulesOnly)
-			return grants.ApplyRules(fileRules, nil, s.RulesOnly), nil
+			return s.applyRules(fileRules, fileSum, nil, s.RulesOnly), nil
 		}
 		// For non-Tailscale clients, fall back to server's own grants
+		s.Metrics.GrantFallback(metrics.FallbackWhoisServerGrants)
 		s.Logf("[v] whois failed for %s (%v), using server grants", host, err)
 		fallback := s.serverGrantSnapshot(ctx)
 		s.notePeer(host, nil, fallback, "default", false)
@@ -909,7 +992,7 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	if hasRules && s.RulesOnly {
 		s.Logf("[v] grants off: using rules file for %s", identity)
 		s.notePeer(host, whois, nil, "rules", true)
-		return grants.ApplyRules(fileRules, nil, true), nil
+		return s.applyRules(fileRules, fileSum, nil, true), nil
 	}
 
 	// Cache ACL grants under the capability that produced them.
@@ -933,6 +1016,11 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 			s.logger().Warn("grant update failed to parse; keeping last good rules", "identity", identity, "kept", carried, "err", failures[0].String())
 		}
 		s.Logf("[v] parsed %d grant configs for client %s from %s", len(parsed), identity, cacheKey.CapName)
+		if len(failures) == 0 {
+			parsed = s.ruleSets.share(whois.CapMap[peercap.Cap(s.GrantParser.CapName())], parsed, s.ruleSetTTL())
+		} else {
+			s.ruleSets.remember(parsed, s.ruleSetTTL())
+		}
 		s.GrantCache.Set(cacheKey, parsed)
 	}
 
@@ -942,7 +1030,59 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	}
 	s.Logf("[v] merging rules file with %d grant configs for %s", len(parsed), identity)
 	s.notePeer(host, whois, parsed, "grant", false)
-	return grants.ApplyRules(fileRules, parsed, false), nil
+	return s.applyRules(fileRules, fileSum, parsed, false), nil
+}
+
+// whoisResult labels a whois for metrics. A lookup the cache answered,
+// including a remembered failure or a shared in-flight call, is a hit.
+func whoisResult(loaded bool, err error) string {
+	switch {
+	case !loaded:
+		return metrics.WhoisHit
+	case err == nil:
+		return metrics.WhoisMissOK
+	case errors.Is(err, context.DeadlineExceeded):
+		return metrics.WhoisTimeout
+	default:
+		return metrics.WhoisMissErr
+	}
+}
+
+// recordUnmatched counts a query that matched no rule, in the metrics and
+// in the /api/unmatched tracker.
+func (s *Server) recordUnmatched(qname, qtype, rcode, host string) {
+	if qname == "" {
+		return
+	}
+	s.Metrics.UnmatchedQuery(qname, qtype, rcode)
+	if s.Unmatched == nil {
+		return
+	}
+	identity := ""
+	if s.WhoisCache != nil && host != "" {
+		if whois, ok := s.WhoisCache.Get(host); ok && whois != nil {
+			if id := s.getIdentity(whois); id != "unknown" {
+				identity = id
+			}
+		}
+	}
+	s.Unmatched.Record(qname, metrics.UnmatchedSuffix(qname), strings.TrimPrefix(qtype, "Type"), rcode, host, identity)
+}
+
+// AnswerCacheUsage reports the answer cache entries and entry limit for
+// metrics. Both are 0 while the cache is off.
+func (s *Server) AnswerCacheUsage() (entries, capacity int) {
+	if s == nil {
+		return 0, 0
+	}
+	// The cache is created once by ensureRuntime; going through it orders
+	// this read after that write.
+	s.ensureRuntime()
+	if s.answers == nil {
+		return 0, 0
+	}
+	st := s.answers.stats()
+	return st.Entries, st.Limit
 }
 
 type hostListenerKey struct{}
@@ -1029,6 +1169,7 @@ func (s *Server) loadServerGrants(ctx context.Context, status *ipnstate.Status) 
 		return fmt.Errorf("parse grants: %w", err)
 	}
 
+	s.ruleSets.remember(grants, s.ruleSetTTL())
 	s.grantsMu.Lock()
 	s.serverGrants = grants
 	s.grantsLoaded = time.Now()
@@ -1082,6 +1223,7 @@ func (s *Server) maybeRefreshServerGrants(ctx context.Context) {
 		s.Logf("refresh server grants: %v", err)
 		return
 	}
+	s.ruleSets.remember(parsed, s.ruleSetTTL())
 	s.grantsMu.Lock()
 	s.serverGrants = parsed
 	s.grantsMu.Unlock()
@@ -1130,8 +1272,12 @@ func (s *Server) resolveShared(ctx context.Context, query *dnsmessage.Message, g
 		raw, err := s.processQuery(ctx, query, grantConfigs, src)
 		return raw, cacheMiss, err
 	}
-	key := newAnswerKey(query, grantConfigs, src)
-	if policyHasService(grantConfigs) {
+	set := s.ruleSets.lookup(grantConfigs)
+	if set == nil {
+		set = &ruleSet{hash: policyHash(grantConfigs), bindsSource: policyBindsSource(grantConfigs), hasService: policyHasService(grantConfigs)}
+	}
+	key := answerKeyFor(query, set.hash, set.bindsSource, src)
+	if set.hasService {
 		if s.ServiceVIPs != nil {
 			key.vips = s.ServiceVIPs.Generation()
 		}
@@ -1181,7 +1327,7 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	originalName := question.Name
 	queryName := grants.NormalizeDomain(question.Name.String())
 
-	domain, grant, found := s.GrantParser.FindBestMatch(queryName, grantConfigs)
+	domain, grant, found := s.findRule(queryName, grantConfigs)
 	if !found {
 		if s.RefuseUnmatched {
 			s.Logf("[v] refusing %s: no rule matches", queryName)
@@ -1306,6 +1452,7 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 	upstream, err := s.authoritativeAsk(ctx, question.Name.String(), domain, grant, askType)
 	if err != nil {
 		s.Logf("authoritative %s %v: %v", question.Name, question.Type, err)
+		backend.NoteError(ctx, err.Error())
 		response.RCode = dnsmessage.RCodeServerFailure
 		return response.Pack()
 	}
@@ -1317,6 +1464,7 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 		return response.Pack()
 	default:
 		s.Logf("authoritative %s %v: upstream answered %v", question.Name, question.Type, upstream.RCode)
+		backend.NoteError(ctx, "upstream answered "+strings.TrimPrefix(upstream.RCode.String(), "RCode"))
 		response.RCode = dnsmessage.RCodeServerFailure
 		return response.Pack()
 	}
@@ -1615,6 +1763,9 @@ func (s *Server) translationTarget(ip netip.Addr, domainGrant *grants.DNSGrant, 
 	parser := s.GrantParser
 	if parser == nil {
 		parser = grants.NewParser()
+	}
+	if set := s.ruleSets.lookup(configs); set != nil {
+		configs = set.index.Prefixes()
 	}
 	if _, ipGrant, found := parser.MatchPrefix(ip, configs); found {
 		return siteIfPermitted(ip, ipGrant, true)

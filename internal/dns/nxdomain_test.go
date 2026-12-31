@@ -92,7 +92,7 @@ func TestNXDomainRuleDescribe(t *testing.T) {
 	if k := ruleKind(cfgs[0]["blocked.example.com"]); k != "nxdomain" {
 		t.Fatalf("kind %s", k)
 	}
-	zone, action, _, backend, _, _ := describeMatch(server.GrantParser, cfgs, "a.blocked.example.com.")
+	zone, action, _, backend, _, _ := server.describeMatch(cfgs, "a.blocked.example.com.")
 	if zone != "blocked.example.com" || action != "nxdomain" || backend != "" {
 		t.Fatalf("describe %s %s %q", zone, action, backend)
 	}

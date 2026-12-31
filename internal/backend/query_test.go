@@ -351,7 +351,7 @@ func (b *scriptedBackend) String() string { return b.name }
 
 type countRecorder map[string]int
 
-func (r countRecorder) UpstreamError(upstream string) { r[upstream]++ }
+func (r countRecorder) UpstreamError(upstream, _, _ string) { r[upstream]++ }
 
 func optInQuery(t *testing.T, id uint16) []byte {
 	t.Helper()
