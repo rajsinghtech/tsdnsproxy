@@ -267,3 +267,403 @@ func containsAll(got []string, want ...string) bool {
 	}
 	return true
 }
+
+const optInRules = `{
+  "site.example.com": {"dns": ["192.0.2.53:53"], "translateid": 1, "allowips": ["192.0.2.0/24"]},
+  "fwd.example.com": {"dns": ["192.0.2.53:53"]},
+  "zone.example.com": {"dns": ["192.0.2.53:53"], "translateid": 1, "allowips": ["192.0.2.0/24"], "zone": {"fallback": ["192.0.2.54:53"]}}
+}`
+
+// scriptedUpstream records each query and answers with what reply fills in.
+type scriptedUpstream struct {
+	mu    sync.Mutex
+	asked []dnsmessage.Message
+	reply func(ctx context.Context, q dnsmessage.Message, resp *dnsmessage.Message) error
+}
+
+func (u *scriptedUpstream) queries() []dnsmessage.Message {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]dnsmessage.Message(nil), u.asked...)
+}
+
+func (u *scriptedUpstream) set(reply func(context.Context, dnsmessage.Message, *dnsmessage.Message) error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.reply = reply
+}
+
+func (u *scriptedUpstream) backend() *mockBackend {
+	return &mockBackend{queryFunc: func(ctx context.Context, raw []byte) ([]byte, error) {
+		var q dnsmessage.Message
+		if err := q.Unpack(raw); err != nil {
+			return nil, err
+		}
+		u.mu.Lock()
+		u.asked = append(u.asked, q)
+		reply := u.reply
+		u.mu.Unlock()
+		resp := dnsmessage.Message{
+			Header:    dnsmessage.Header{ID: q.ID, Response: true, RecursionDesired: q.RecursionDesired, RecursionAvailable: true},
+			Questions: q.Questions,
+		}
+		if err := reply(ctx, q, &resp); err != nil {
+			return nil, err
+		}
+		return resp.Pack()
+	}}
+}
+
+func optInServer(t *testing.T, reply func(context.Context, dnsmessage.Message, *dnsmessage.Message) error) (*Server, *scriptedUpstream) {
+	t.Helper()
+	parser, err := grants.NewParserWithName("example.com/cap/dns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := &scriptedUpstream{reply: reply}
+	server := &Server{
+		LocalClient: &mockLocalClient{whoisFunc: func(context.Context, string) (*apitype.WhoIsResponse, error) {
+			return &apitype.WhoIsResponse{
+				Node:   &tailcfg.Node{Name: "client.example.com."},
+				CapMap: tailcfg.PeerCapMap{"example.com/cap/dns": {optInRules}},
+			}, nil
+		}},
+		WhoisCache:  cache.NewWhoisCache(time.Minute),
+		GrantCache:  cache.NewGrantCache(time.Minute),
+		GrantParser: parser,
+		BackendMgr:  &mockBackendManager{backend: up.backend()},
+		Logf:        func(string, ...any) {},
+	}
+	t.Cleanup(func() {
+		server.WhoisCache.Close()
+		server.GrantCache.Close()
+	})
+	return server, up
+}
+
+func optInAsk(t *testing.T, server *Server, q *dnsmessage.Message) *dnsmessage.Message {
+	t.Helper()
+	return unpackMsg(t, answerOn(t, server, "198.51.100.7:5353", mustPack(t, q)))
+}
+
+func optInQuery(name string, qtype dnsmessage.Type) *dnsmessage.Message {
+	q := qmsg(42, name)
+	q.Questions[0].Type = qtype
+	return q
+}
+
+func optInA(name, ip string, ttl uint32) dnsmessage.Resource {
+	q := dnsmessage.Question{Name: dnsmessage.MustNewName(name), Class: dnsmessage.ClassINET}
+	return aRecord(q, netip.MustParseAddr(ip), ttl)
+}
+
+func optInCNAME(from, to string) dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(from), Type: dnsmessage.TypeCNAME, Class: dnsmessage.ClassINET, TTL: 60},
+		Body:   &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(to)},
+	}
+}
+
+func answerWith(records ...dnsmessage.Resource) func(context.Context, dnsmessage.Message, *dnsmessage.Message) error {
+	return func(_ context.Context, _ dnsmessage.Message, resp *dnsmessage.Message) error {
+		resp.Answers = records
+		return nil
+	}
+}
+
+func echoA(_ context.Context, q dnsmessage.Message, resp *dnsmessage.Message) error {
+	resp.Answers = []dnsmessage.Resource{optInA(q.Questions[0].Name.String(), "192.0.2.10", 60)}
+	return nil
+}
+
+func wantOptInAddrs(t *testing.T, msg *dnsmessage.Message, want ...string) {
+	t.Helper()
+	wantAddrs(t, mustPack(t, msg), want...)
+}
+
+func TestTranslateSOA(t *testing.T) {
+	server, up := optInServer(t, answerWith(
+		optInA("app.site.example.com.", "192.0.2.10", 120),
+		optInA("app.site.example.com.", "192.0.2.11", 90),
+	))
+	q := optInQuery("app.site.example.com.", dnsmessage.TypeA)
+	if msg := optInAsk(t, server, q); len(msg.Answers) != 0 || len(msg.Authorities) != 0 {
+		t.Fatalf("flag off: %v %v", msg.Answers, msg.Authorities)
+	}
+
+	server.TranslateSOA = true
+	check := func(msg *dnsmessage.Message, ttl uint32) {
+		t.Helper()
+		if msg.RCode != dnsmessage.RCodeSuccess || len(msg.Answers) != 0 || msg.ID != q.ID || !msg.Authoritative {
+			t.Fatalf("reply %+v", msg)
+		}
+		rr, ok := findSOA(msg)
+		if !ok {
+			t.Fatal("no SOA")
+		}
+		soa := rr.Body.(*dnsmessage.SOAResource)
+		if rr.Header.Name.String() != "site.example.com." || rr.Header.TTL != ttl || soa.MinTTL != ttl {
+			t.Fatalf("SOA %s ttl %d min %d", rr.Header.Name, rr.Header.TTL, soa.MinTTL)
+		}
+	}
+	check(optInAsk(t, server, q), 90)
+	wantOptInAddrs(t, optInAsk(t, server, optInQuery("app.site.example.com.", dnsmessage.TypeAAAA)),
+		mustVia6(t, 1, "192.0.2.10"), mustVia6(t, 1, "192.0.2.11"))
+
+	up.set(answerWith(optInA("app.site.example.com.", "203.0.113.10", 45)))
+	wantOptInAddrs(t, optInAsk(t, server, q), "203.0.113.10")
+	check(optInAsk(t, server, optInQuery("app.site.example.com.", dnsmessage.TypeAAAA)), 45)
+
+	up.set(answerWith())
+	if msg := optInAsk(t, server, q); len(msg.Authorities) != 0 {
+		t.Fatalf("an empty upstream answer got %v", msg.Authorities)
+	}
+}
+
+func TestTranslateSOAIsCachedAndServedStale(t *testing.T) {
+	server, up := optInServer(t, echoA)
+	server.TranslateSOA = true
+	clk := newTestClock(time.Unix(1_000_000, 0))
+	server.answers = staleCache(clk)
+	q := optInQuery("app.site.example.com.", dnsmessage.TypeA)
+
+	optInAsk(t, server, q)
+	if _, ok := findSOA(optInAsk(t, server, q)); !ok {
+		t.Fatal("cached reply has no SOA")
+	}
+	if n := len(up.queries()); n != 1 || server.answers.stats().Hits != 1 {
+		t.Fatalf("upstream asked %d times, stats %+v", n, server.answers.stats())
+	}
+
+	up.set(func(context.Context, dnsmessage.Message, *dnsmessage.Message) error {
+		return fmt.Errorf("down")
+	})
+	clk.add(2 * time.Minute)
+	msg := optInAsk(t, server, q)
+	rr, ok := findSOA(msg)
+	if msg.RCode != dnsmessage.RCodeSuccess || !ok || rr.Header.TTL != staleAnswerTTL {
+		t.Fatalf("stale reply %+v", msg)
+	}
+	waitIdle(t, server.answers)
+}
+
+func TestValidateRepliesFollowsChain(t *testing.T) {
+	server, up := optInServer(t, answerWith(
+		optInA("other.example.com.", "192.0.2.99", 60),
+		optInCNAME("other.example.com.", "target.example.com."),
+		optInA("target.example.com.", "192.0.2.10", 60),
+		optInCNAME("mid.example.com.", "target.example.com."),
+		optInCNAME("APP.site.example.com.", "mid.example.com."),
+	))
+	q := optInQuery("app.site.example.com.", dnsmessage.TypeAAAA)
+	if msg := optInAsk(t, server, q); len(msg.Answers) != 2 {
+		t.Fatalf("flag off: %d answers", len(msg.Answers))
+	}
+
+	server.ValidateReplies = true
+	wantOptInAddrs(t, optInAsk(t, server, q), mustVia6(t, 1, "192.0.2.10"))
+
+	up.set(answerWith(optInA("other.example.com.", "192.0.2.99", 60)))
+	wantOptInAddrs(t, optInAsk(t, server, q))
+
+	up.set(answerWith(
+		optInCNAME("app.site.example.com.", "mid.example.com."),
+		optInCNAME("mid.example.com.", "app.site.example.com."),
+	))
+	if msg := optInAsk(t, server, q); msg.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("loop: %v", msg.RCode)
+	}
+
+	var long []dnsmessage.Resource
+	from := "app.site.example.com."
+	for i := range maxCNAMEChain + 1 {
+		to := fmt.Sprintf("hop%d.example.com.", i)
+		long = append(long, optInCNAME(from, to))
+		from = to
+	}
+	up.set(answerWith(long...))
+	if msg := optInAsk(t, server, q); msg.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("long chain: %v", msg.RCode)
+	}
+
+	up.set(answerWith(
+		optInA("other.example.com.", "192.0.2.99", 60),
+		optInCNAME("app.zone.example.com.", "target.example.com."),
+		optInA("target.example.com.", "192.0.2.10", 60),
+	))
+	wantOptInAddrs(t, optInAsk(t, server, optInQuery("app.zone.example.com.", dnsmessage.TypeAAAA)), mustVia6(t, 1, "192.0.2.10"))
+}
+
+func TestRequireWhois(t *testing.T) {
+	server, up := optInServer(t, echoA)
+	server.LocalClient = &mockLocalClient{whoisFunc: func(context.Context, string) (*apitype.WhoIsResponse, error) {
+		return nil, fmt.Errorf("no whois")
+	}}
+	server.serverGrants = []grants.GrantConfig{mustGrant(t, optInRules)}
+	q := optInQuery("app.fwd.example.com.", dnsmessage.TypeA)
+
+	// The default check leaves addresses outside the tailnet ranges alone.
+	server.RequireWhois = true
+	wantOptInAddrs(t, optInAsk(t, server, q), "192.0.2.10")
+	if !server.tailnetSource(mustVia6(t, 1, "192.0.2.10")) || server.tailnetSource("2001:db8::1") {
+		t.Fatal("default tailnet check is wrong")
+	}
+
+	inside := netip.MustParsePrefix("198.51.100.0/24")
+	server.isTailnet = inside.Contains
+	server.RequireWhois = false
+	wantOptInAddrs(t, optInAsk(t, server, q), "192.0.2.10")
+
+	server.RequireWhois = true
+	before := len(up.queries())
+	if msg := optInAsk(t, server, q); msg.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("rcode %v, want SERVFAIL", msg.RCode)
+	}
+	wantOptInAddrs(t, unpackMsg(t, answerOn(t, server, "203.0.113.7:5353", mustPack(t, q))), "192.0.2.10")
+	if n := len(up.queries()) - before; n != 1 {
+		t.Fatalf("upstream asked %d times, want 1", n)
+	}
+
+	withRules(t, server, optInRules)
+	wantOptInAddrs(t, optInAsk(t, server, q), "192.0.2.10")
+	server.RulesOnly = false
+	if msg := optInAsk(t, server, q); msg.RCode != dnsmessage.RCodeServerFailure {
+		t.Fatalf("merged rules: rcode %v, want SERVFAIL", msg.RCode)
+	}
+}
+
+func TestDetachWhois(t *testing.T) {
+	server, _ := optInServer(t, echoA)
+	server.DetachWhois = true
+	started, release := make(chan struct{}), make(chan struct{})
+	server.LocalClient = &mockLocalClient{whoisFunc: func(ctx context.Context, _ string) (*apitype.WhoIsResponse, error) {
+		close(started)
+		<-release
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return &apitype.WhoIsResponse{
+			Node:   &tailcfg.Node{Name: "client.example.com."},
+			CapMap: tailcfg.PeerCapMap{"example.com/cap/dns": {optInRules}},
+		}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = server.getGrantsForSource(ctx, "198.51.100.7:5353")
+	}()
+	<-started
+	cancel()
+	<-done
+	close(release)
+	cfgs, err := server.getGrantsForSource(context.Background(), "198.51.100.7:5354")
+	if err != nil || len(cfgs) != 1 {
+		t.Fatalf("second caller: %d configs, %v", len(cfgs), err)
+	}
+}
+
+func TestNormalizeQueries(t *testing.T) {
+	server, up := optInServer(t, echoA)
+	q := optInQuery("app.fwd.example.com.", dnsmessage.TypeA)
+	q.RecursionDesired = false
+	q.CheckingDisabled = true
+	opt := optResource(4096)
+	if err := opt.Header.SetEDNS0(4096, dnsmessage.RCodeSuccess, true); err != nil {
+		t.Fatal(err)
+	}
+	opt.Body = &dnsmessage.OPTResource{Options: []dnsmessage.Option{{Code: 65001, Data: []byte{1}}}}
+	q.Additionals = []dnsmessage.Resource{opt}
+
+	optInAsk(t, server, q)
+	if got := up.queries()[0]; got.RecursionDesired {
+		t.Fatal("flag off changed RD")
+	}
+
+	server.NormalizeQueries = true
+	for i, name := range []string{"app.fwd.example.com.", "app.example.com.", "app.zone.example.com."} {
+		q.Questions[0].Name = dnsmessage.MustNewName(name)
+		msg := optInAsk(t, server, q)
+		if msg.RecursionDesired || msg.ID != q.ID {
+			t.Errorf("%s: reply header %+v", name, msg.Header)
+		}
+		got := up.queries()[i+1]
+		if !got.RecursionDesired || got.OpCode != 0 || !got.CheckingDisabled {
+			t.Errorf("%s: upstream header %+v", name, got.Header)
+		}
+		if len(got.Additionals) != 1 {
+			t.Fatalf("%s: %d additional records", name, len(got.Additionals))
+		}
+		sent := got.Additionals[0]
+		if int(sent.Header.Class) != defaultMaxUDP || !sent.Header.DNSSECAllowed() || len(sent.Body.(*dnsmessage.OPTResource).Options) != 0 {
+			t.Errorf("%s: upstream OPT %+v", name, sent)
+		}
+	}
+
+	asked := len(up.queries())
+	q.OpCode = 5
+	if msg := optInAsk(t, server, q); msg.RCode != dnsmessage.RCodeNotImplemented || msg.OpCode != 5 {
+		t.Fatalf("other opcode: %+v", msg.Header)
+	}
+	if len(up.queries()) != asked {
+		t.Fatal("another opcode reached upstream")
+	}
+}
+
+func TestNormalizeQueriesKeepsCacheIndependentOfRD(t *testing.T) {
+	server, up := optInServer(t, func(ctx context.Context, q dnsmessage.Message, resp *dnsmessage.Message) error {
+		if !q.RecursionDesired {
+			resp.RCode = dnsmessage.RCodeServerFailure
+			return nil
+		}
+		return echoA(ctx, q, resp)
+	})
+	server.NormalizeQueries = true
+	server.AnswerCacheSize = 8
+	server.ensureRuntime()
+
+	first := optInQuery("app.fwd.example.com.", dnsmessage.TypeA)
+	first.RecursionDesired = false
+	msg := optInAsk(t, server, first)
+	wantOptInAddrs(t, msg, "192.0.2.10")
+	if msg.RecursionDesired {
+		t.Error("first reply has RD set")
+	}
+	// The same ID takes the path that returns the stored bytes unchanged.
+	msg = optInAsk(t, server, optInQuery("app.fwd.example.com.", dnsmessage.TypeA))
+	wantOptInAddrs(t, msg, "192.0.2.10")
+	if !msg.RecursionDesired || len(up.queries()) != 1 {
+		t.Errorf("second reply RD %v after %d upstream queries", msg.RecursionDesired, len(up.queries()))
+	}
+}
+
+func TestDetachCacheLoad(t *testing.T) {
+	for _, detach := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		server, up := optInServer(t, func(loadCtx context.Context, q dnsmessage.Message, resp *dnsmessage.Message) error {
+			cancel()
+			if err := loadCtx.Err(); err != nil {
+				return err
+			}
+			return echoA(loadCtx, q, resp)
+		})
+		server.DetachCacheLoad = detach
+		server.AnswerCacheSize = 8
+		server.ensureRuntime()
+
+		q := optInQuery("app.fwd.example.com.", dnsmessage.TypeA)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", bytes.NewReader(mustPack(t, q)))
+		req.Header.Set("Content-Type", "application/dns-message")
+		server.ServePeerDNS(fakePeer{addr: netip.MustParseAddrPort("198.51.100.7:5353")}, httptest.NewRecorder(), req)
+
+		msg := optInAsk(t, server, q)
+		if len(up.queries()) != 1 {
+			t.Fatalf("detach %v: upstream asked %d times", detach, len(up.queries()))
+		}
+		if detach {
+			wantOptInAddrs(t, msg, "192.0.2.10")
+		} else if msg.RCode != dnsmessage.RCodeServerFailure {
+			t.Fatalf("flag off: rcode %v", msg.RCode)
+		}
+	}
+}

@@ -73,7 +73,7 @@ func (s *Server) handleZone(ctx context.Context, query *dnsmessage.Message, doma
 
 // zoneAsk sends query to backends. Empty backends use the defaults.
 func (s *Server) zoneAsk(ctx context.Context, backends []backend.Backend, query *dnsmessage.Message) (*dnsmessage.Message, error) {
-	raw, err := query.Pack()
+	raw, err := s.upstreamQuery(query).Pack()
 	if err != nil {
 		return nil, fmt.Errorf("pack query: %w", err)
 	}
@@ -84,6 +84,13 @@ func (s *Server) zoneAsk(ctx context.Context, backends []backend.Backend, query 
 	var resp dnsmessage.Message
 	if err := resp.Unpack(respRaw); err != nil {
 		return nil, fmt.Errorf("unpack response: %w", err)
+	}
+	if s.ValidateReplies && len(query.Questions) == 1 {
+		if q := query.Questions[0]; q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA {
+			if err := keepChain(q, &resp); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return &resp, nil
 }

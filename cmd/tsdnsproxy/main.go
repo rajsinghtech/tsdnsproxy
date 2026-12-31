@@ -165,6 +165,16 @@ func main() {
 		"ui_addr", cfg.UIAddr,
 		"ui_history", cfg.UIHistory,
 	)
+	slog.Info("opt-in behavior",
+		"upstream_budget", cfg.UpstreamBudget.String(),
+		"failover_on_rcode", cfg.FailoverOnRCode,
+		"translate_soa", cfg.TranslateSOA,
+		"validate_replies", cfg.ValidateReplies,
+		"require_whois", cfg.RequireWhois,
+		"detach_whois", cfg.DetachWhois,
+		"normalize_queries", cfg.NormalizeQueries,
+		"detach_cache_load", cfg.DetachCacheLoad,
+	)
 
 	var rules *grants.RulesFile
 	if cfg.RulesFile != "" {
@@ -351,6 +361,11 @@ func main() {
 	defer backendMgr.Close()
 	backendMgr.SetRecorder(proxyMetrics)
 	backendMgr.SetPolicy(backend.Policy{Timeout: cfg.UpstreamTimeout, Retries: cfg.UpstreamRetries})
+	backendMgr.SetOptions(backend.Options{
+		RCodeFailover:   cfg.FailoverOnRCode,
+		Budget:          cfg.UpstreamBudget,
+		ValidateReplies: cfg.ValidateReplies,
+	})
 
 	// Publish the DNS server before Up. Start may already be serving PeerAPI,
 	// and MagicDNS sends split-DNS for this node's tailnet address to
@@ -389,6 +404,12 @@ func main() {
 		Started:         time.Now(),
 		HistoryLimit:    cfg.UIHistory,
 	}
+	dnsServer.TranslateSOA = cfg.TranslateSOA
+	dnsServer.ValidateReplies = cfg.ValidateReplies
+	dnsServer.RequireWhois = cfg.RequireWhois
+	dnsServer.DetachWhois = cfg.DetachWhois
+	dnsServer.NormalizeQueries = cfg.NormalizeQueries
+	dnsServer.DetachCacheLoad = cfg.DetachCacheLoad
 	grantErrorsFn := dnsServer.GrantParseErrors
 	grantErrors.Store(&grantErrorsFn)
 	var queryLog *ui.Ring

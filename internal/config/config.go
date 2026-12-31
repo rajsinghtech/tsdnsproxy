@@ -66,6 +66,15 @@ type Config struct {
 	UIProxyNameHeader   string
 	UIProxyGroupsHeader string
 	MetricsRuleLimit    int
+
+	UpstreamBudget   time.Duration
+	FailoverOnRCode  bool
+	TranslateSOA     bool
+	ValidateReplies  bool
+	RequireWhois     bool
+	DetachWhois      bool
+	NormalizeQueries bool
+	DetachCacheLoad  bool
 }
 
 // proxyHeaderPresets maps -ui-proxy-headers to the login, name, and groups
@@ -191,6 +200,14 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.UIProxyGroupsHeader, "ui-proxy-groups-header", getenv("TSDNSPROXY_UI_PROXY_GROUPS_HEADER"), "comma-separated groups header from a trusted proxy; overrides -ui-proxy-headers")
 	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
+	fs.DurationVar(&cfg.UpstreamBudget, "upstream-budget", env.duration("upstream-budget", "TSDNSPROXY_UPSTREAM_BUDGET", 0), "cap on the total time one query spends on upstreams, 0 disables")
+	fs.BoolVar(&cfg.FailoverOnRCode, "failover-on-rcode", env.bool("failover-on-rcode", "TSDNSPROXY_FAILOVER_ON_RCODE"), "try the next upstream after a SERVFAIL or REFUSED reply")
+	fs.BoolVar(&cfg.TranslateSOA, "translate-soa", env.bool("translate-soa", "TSDNSPROXY_TRANSLATE_SOA"), "add a synthetic SOA to an answer that translation left empty, so it can be cached")
+	fs.BoolVar(&cfg.ValidateReplies, "validate-replies", env.bool("validate-replies", "TSDNSPROXY_VALIDATE_REPLIES"), "use a random ID per upstream query and accept only replies for the name asked")
+	fs.BoolVar(&cfg.RequireWhois, "require-whois", env.bool("require-whois", "TSDNSPROXY_REQUIRE_WHOIS"), "answer SERVFAIL when the whois lookup for a tailnet client fails")
+	fs.BoolVar(&cfg.DetachWhois, "detach-whois", env.bool("detach-whois", "TSDNSPROXY_DETACH_WHOIS"), "run a shared whois lookup independently of the client that started it")
+	fs.BoolVar(&cfg.NormalizeQueries, "normalize-queries", env.bool("normalize-queries", "TSDNSPROXY_NORMALIZE_QUERIES"), "send upstream a query with RD set, its own EDNS record, and the standard opcode")
+	fs.BoolVar(&cfg.DetachCacheLoad, "detach-cache-load", env.bool("detach-cache-load", "TSDNSPROXY_DETACH_CACHE_LOAD"), "run a shared answer cache load independently of the client that started it")
 }
 
 // Validate checks the values that can be rejected before the process starts.
@@ -209,6 +226,9 @@ func (c Config) Validate() error {
 	}
 	if err := backend.CheckRetries(c.UpstreamRetries); err != nil {
 		return fmt.Errorf("upstream-retries: %w", err)
+	}
+	if c.UpstreamBudget != 0 && (c.UpstreamBudget < backend.MinTimeout || c.UpstreamBudget > constants.MaxQueryTimeout) {
+		return fmt.Errorf("upstream-budget must be 0 or from %s through %s", backend.MinTimeout, constants.MaxQueryTimeout)
 	}
 	if c.ServeStale < 0 || c.ServeStale > constants.MaxServeStale {
 		return fmt.Errorf("serve-stale must be from 0 through %s", constants.MaxServeStale)

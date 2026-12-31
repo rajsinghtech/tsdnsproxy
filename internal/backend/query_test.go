@@ -334,3 +334,368 @@ func messageHasTC(raw []byte) bool {
 }
 
 func bytesEqual(a, b [4]byte) bool { return a == b }
+
+// scriptedBackend answers every query with fn.
+type scriptedBackend struct {
+	name  string
+	calls atomic.Int32
+	fn    func(ctx context.Context, query []byte) ([]byte, error)
+}
+
+func (b *scriptedBackend) Query(ctx context.Context, query []byte) ([]byte, error) {
+	b.calls.Add(1)
+	return b.fn(ctx, query)
+}
+
+func (b *scriptedBackend) String() string { return b.name }
+
+type countRecorder map[string]int
+
+func (r countRecorder) UpstreamError(upstream string) { r[upstream]++ }
+
+func optInQuery(t *testing.T, id uint16) []byte {
+	t.Helper()
+	msg := dnsmessage.Message{
+		Header: dnsmessage.Header{ID: id, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{
+			Name: dnsmessage.MustNewName("app.example.com."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+		}},
+	}
+	raw, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// editReply returns a reply to query after edit changes it.
+func editReply(query []byte, edit func(*dnsmessage.Message)) []byte {
+	var msg dnsmessage.Message
+	if err := msg.Unpack(dnsAnswer(query, [4]byte{192, 0, 2, 10})); err != nil {
+		return nil
+	}
+	if edit != nil {
+		edit(&msg)
+	}
+	raw, err := msg.Pack()
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func rcodeBackend(name string, rcode dnsmessage.RCode) *scriptedBackend {
+	return &scriptedBackend{name: name, fn: func(_ context.Context, q []byte) ([]byte, error) {
+		return editReply(q, func(m *dnsmessage.Message) {
+			m.RCode = rcode
+			if rcode != dnsmessage.RCodeSuccess {
+				m.Answers = nil
+			}
+		}), nil
+	}}
+}
+
+func replyRCode(raw []byte) dnsmessage.RCode { return dnsmessage.RCode(raw[3] & 0x0f) }
+
+func TestRCodeFailoverOffByDefault(t *testing.T) {
+	m := testManager()
+	first := rcodeBackend("192.0.2.1:53", dnsmessage.RCodeServerFailure)
+	second := rcodeBackend("192.0.2.2:53", dnsmessage.RCodeSuccess)
+	resp, err := m.Query(context.Background(), []Backend{first, second}, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeServerFailure || second.calls.Load() != 0 {
+		t.Fatalf("err %v, second calls %d", err, second.calls.Load())
+	}
+}
+
+func TestRCodeFailoverTriesNextBackend(t *testing.T) {
+	for _, rcode := range []dnsmessage.RCode{dnsmessage.RCodeServerFailure, dnsmessage.RCodeRefused} {
+		m := testManager()
+		m.SetOptions(Options{RCodeFailover: true})
+		rec := countRecorder{}
+		m.SetRecorder(rec)
+		first := rcodeBackend("192.0.2.1:53", rcode)
+		second := rcodeBackend("192.0.2.2:53", dnsmessage.RCodeSuccess)
+		ctx, trace := WithTrace(context.Background())
+		resp, err := m.Query(ctx, []Backend{first, second}, optInQuery(t, 7))
+		if err != nil || replyRCode(resp) != dnsmessage.RCodeSuccess {
+			t.Fatalf("%v: err %v", rcode, err)
+		}
+		if rec[first.name] != 1 || rec[second.name] != 0 {
+			t.Errorf("%v: recorded %v", rcode, rec)
+		}
+		if m.isUnhealthy(first.name) {
+			t.Errorf("%v: one error reply put the backend in backoff", rcode)
+		}
+		if got := trace.Upstreams(); len(got) != 1 || got[0] != second.name {
+			t.Errorf("%v: trace %v", rcode, got)
+		}
+	}
+}
+
+func TestRCodeFailoverKeepsOtherReplies(t *testing.T) {
+	m := testManager()
+	m.SetOptions(Options{RCodeFailover: true})
+	first := rcodeBackend("192.0.2.1:53", dnsmessage.RCodeNameError)
+	second := rcodeBackend("192.0.2.2:53", dnsmessage.RCodeSuccess)
+	resp, err := m.Query(context.Background(), []Backend{first, second}, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeNameError || second.calls.Load() != 0 {
+		t.Fatalf("err %v, second calls %d", err, second.calls.Load())
+	}
+}
+
+func TestRCodeFailoverReturnsErrorReply(t *testing.T) {
+	m := testManager()
+	m.SetPolicy(Policy{Retries: 2})
+	m.SetOptions(Options{RCodeFailover: true})
+	first := rcodeBackend("192.0.2.1:53", dnsmessage.RCodeRefused)
+	second := rcodeBackend("192.0.2.2:53", dnsmessage.RCodeServerFailure)
+	ctx, trace := WithTrace(context.Background())
+	resp, err := m.Query(ctx, []Backend{first, second}, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeRefused {
+		t.Fatalf("err %v, want the first error reply", err)
+	}
+	if first.calls.Load() != 1 || second.calls.Load() != 1 {
+		t.Errorf("calls %d and %d, want one each", first.calls.Load(), second.calls.Load())
+	}
+	if got := trace.Upstreams(); len(got) != 1 || got[0] != first.name {
+		t.Errorf("trace %v", got)
+	}
+
+	down := &scriptedBackend{name: "192.0.2.3:53", fn: func(context.Context, []byte) ([]byte, error) {
+		return nil, errors.New("down")
+	}}
+	resp, err = m.Query(context.Background(), []Backend{down, second}, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeServerFailure {
+		t.Fatalf("err %v, want the error reply", err)
+	}
+	if down.calls.Load() != 3 {
+		t.Errorf("unreachable backend asked %d times, want 3", down.calls.Load())
+	}
+}
+
+func TestRCodeFailoverLeavesBackoff(t *testing.T) {
+	m := testManager()
+	m.SetOptions(Options{RCodeFailover: true})
+	b := rcodeBackend("192.0.2.1:53", dnsmessage.RCodeServerFailure)
+	m.markUnhealthy(b.name)
+	if _, err := m.Query(context.Background(), []Backend{b}, optInQuery(t, 7)); err != nil {
+		t.Fatal(err)
+	}
+	if !m.isUnhealthy(b.name) {
+		t.Error("an error reply cleared the backoff")
+	}
+}
+
+func TestBudgetCap(t *testing.T) {
+	m := testManager()
+	m.SetPolicy(Policy{Timeout: 5 * time.Second, Retries: 2})
+	if got := m.QueryBudget(Policy{Retries: -1}, 2); got != 30*time.Second {
+		t.Fatalf("uncapped budget %s", got)
+	}
+	m.SetOptions(Options{Budget: 100 * time.Millisecond})
+	if got := m.QueryBudget(Policy{Retries: -1}, 2); got != 100*time.Millisecond {
+		t.Fatalf("capped budget %s", got)
+	}
+	if got := m.QueryBudget(Policy{Timeout: 50 * time.Millisecond}, 1); got != 50*time.Millisecond {
+		t.Fatalf("budget under the cap %s", got)
+	}
+	start := time.Now()
+	_, err := m.Query(context.Background(), []Backend{hangBackend{"192.0.2.1:53"}, hangBackend{"192.0.2.2:53"}}, optInQuery(t, 7))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("query took %s", took)
+	}
+	if m.isUnhealthy("192.0.2.1:53") {
+		t.Error("an attempt cut short by the cap put the backend in backoff")
+	}
+}
+
+func TestBudgetCapReturnsErrorReply(t *testing.T) {
+	m := testManager()
+	m.SetPolicy(Policy{Timeout: 5 * time.Second})
+	m.SetOptions(Options{RCodeFailover: true, Budget: 100 * time.Millisecond})
+	first := rcodeBackend("192.0.2.1:53", dnsmessage.RCodeRefused)
+	resp, err := m.Query(context.Background(), []Backend{first, hangBackend{"192.0.2.2:53"}}, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeRefused {
+		t.Fatalf("err %v, want the error reply", err)
+	}
+}
+
+func TestValidateRepliesRandomizesID(t *testing.T) {
+	m := testManager()
+	m.SetOptions(Options{ValidateReplies: true})
+	seen := map[uint16]bool{}
+	b := &scriptedBackend{name: "192.0.2.1:53", fn: func(_ context.Context, q []byte) ([]byte, error) {
+		seen[binary.BigEndian.Uint16(q)] = true
+		return editReply(q, nil), nil
+	}}
+	query := optInQuery(t, 1)
+	for range 20 {
+		resp, err := m.Query(context.Background(), []Backend{b}, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id := binary.BigEndian.Uint16(resp); id != 1 {
+			t.Fatalf("reply ID %d, want the caller's ID", id)
+		}
+	}
+	if binary.BigEndian.Uint16(query) != 1 {
+		t.Fatal("the caller's query was modified")
+	}
+	if len(seen) < 2 {
+		t.Fatalf("upstream saw IDs %v", seen)
+	}
+}
+
+func otherName(m *dnsmessage.Message) {
+	m.Questions[0].Name = dnsmessage.MustNewName("other.example.com.")
+}
+
+func TestQuestionMatches(t *testing.T) {
+	query := optInQuery(t, 7)
+	for _, tc := range []struct {
+		name string
+		edit func(*dnsmessage.Message)
+		want bool
+	}{
+		{"same", nil, true},
+		{"case", func(m *dnsmessage.Message) { m.Questions[0].Name = dnsmessage.MustNewName("APP.Example.COM.") }, true},
+		{"name", otherName, false},
+		{"type", func(m *dnsmessage.Message) { m.Questions[0].Type = dnsmessage.TypeAAAA }, false},
+		{"class", func(m *dnsmessage.Message) { m.Questions[0].Class = dnsmessage.ClassCHAOS }, false},
+		{"two questions", func(m *dnsmessage.Message) { m.Questions = append(m.Questions, m.Questions[0]) }, false},
+		{"no question", func(m *dnsmessage.Message) { m.Questions = nil }, false},
+		{"error without question", func(m *dnsmessage.Message) {
+			m.RCode, m.Questions, m.Answers = dnsmessage.RCodeRefused, nil, nil
+		}, true},
+		{"error without question with answers", func(m *dnsmessage.Message) {
+			m.RCode, m.Questions = dnsmessage.RCodeNameError, nil
+		}, false},
+		{"error for another name", func(m *dnsmessage.Message) {
+			otherName(m)
+			m.RCode, m.Answers = dnsmessage.RCodeServerFailure, nil
+		}, false},
+	} {
+		if got := QuestionMatches(query, editReply(query, tc.edit)); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if QuestionMatches(query, query[:5]) || QuestionMatches(query[:12], editReply(query, nil)) {
+		t.Error("a truncated message matched")
+	}
+}
+
+// datagramConn is an in-memory UDP connection. Each write queues the
+// datagrams reply returns, and a read with none left times out.
+type datagramConn struct {
+	net.Conn
+	reply func([]byte) [][]byte
+	queue [][]byte
+}
+
+func (c *datagramConn) Write(p []byte) (int, error) {
+	c.queue = append(c.queue, c.reply(p)...)
+	return len(p), nil
+}
+
+func (c *datagramConn) Read(p []byte) (int, error) {
+	if len(c.queue) == 0 {
+		return 0, context.DeadlineExceeded
+	}
+	n := copy(p, c.queue[0])
+	c.queue = c.queue[1:]
+	return n, nil
+}
+
+func (c *datagramConn) Close() error                { return nil }
+func (c *datagramConn) LocalAddr() net.Addr         { return &net.UDPAddr{} }
+func (c *datagramConn) RemoteAddr() net.Addr        { return &net.UDPAddr{} }
+func (c *datagramConn) SetDeadline(time.Time) error { return nil }
+
+// memDialer serves datagrams over UDP and, when stream is set, one framed
+// reply over TCP.
+type memDialer struct {
+	datagrams func([]byte) [][]byte
+	stream    func([]byte) []byte
+}
+
+func (d memDialer) Dial(_ context.Context, network, _ string) (net.Conn, error) {
+	if network == "udp" {
+		return &datagramConn{reply: d.datagrams}, nil
+	}
+	if d.stream == nil {
+		return nil, errors.New("no stream")
+	}
+	client, server := net.Pipe()
+	go func() {
+		defer server.Close()
+		var hdr [2]byte
+		if _, err := io.ReadFull(server, hdr[:]); err != nil {
+			return
+		}
+		q := make([]byte, binary.BigEndian.Uint16(hdr[:]))
+		if _, err := io.ReadFull(server, q); err != nil {
+			return
+		}
+		resp := d.stream(q)
+		binary.BigEndian.PutUint16(hdr[:], uint16(len(resp)))
+		_, _ = server.Write(append(hdr[:], resp...))
+	}()
+	return client, nil
+}
+
+func validatingManager(t *testing.T, d DNSDialer) *Manager {
+	t.Helper()
+	m, err := NewManager([]string{"192.0.2.53:53"}, Dialers{Tailnet: d}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	m.SetPolicy(Policy{Timeout: time.Second})
+	m.SetOptions(Options{ValidateReplies: true})
+	return m
+}
+
+func TestValidateRepliesSkipsMismatchedDatagrams(t *testing.T) {
+	m := validatingManager(t, memDialer{datagrams: func(q []byte) [][]byte {
+		return [][]byte{
+			{1, 2, 3},
+			editReply(q, func(r *dnsmessage.Message) { r.ID++ }),
+			editReply(q, func(r *dnsmessage.Message) { r.Response = false }),
+			editReply(q, otherName),
+			editReply(q, nil),
+		}
+	}})
+	created, err := m.CreateBackends([]string{"192.0.2.54:53"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, backends := range [][]Backend{nil, created} {
+		resp, err := m.Query(context.Background(), backends, optInQuery(t, 7))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dnsA(t, resp); got != [4]byte{192, 0, 2, 10} {
+			t.Fatalf("answer %v", got)
+		}
+	}
+}
+
+func TestValidateRepliesChecksStream(t *testing.T) {
+	none := func([]byte) [][]byte { return nil }
+	m := validatingManager(t, memDialer{datagrams: none, stream: func(q []byte) []byte { return editReply(q, otherName) }})
+	if _, err := m.Query(context.Background(), nil, optInQuery(t, 7)); err == nil {
+		t.Fatal("accepted a stream reply for another name")
+	}
+	m = validatingManager(t, memDialer{datagrams: none, stream: func(q []byte) []byte {
+		return editReply(q, func(r *dnsmessage.Message) {
+			r.RCode, r.Questions, r.Answers = dnsmessage.RCodeServerFailure, nil, nil
+		})
+	}})
+	resp, err := m.Query(context.Background(), nil, optInQuery(t, 7))
+	if err != nil || replyRCode(resp) != dnsmessage.RCodeServerFailure {
+		t.Fatalf("err %v, want the error reply without a question", err)
+	}
+}

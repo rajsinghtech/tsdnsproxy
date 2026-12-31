@@ -343,6 +343,19 @@ On by default, `-cache-size` entries (`0` turns it off). TTLs are clamped betwee
 
 When an answer expires and upstream is down, the old answer is served for up to `-serve-stale` (`1h`) with a 30 second TTL. If a refresh doesn't come back in 1.8s, the client gets the stale answer and the refresh keeps going in the background. Answers that are close to expiring are refreshed in the background.
 
+### Opt-in query handling
+
+These flags are off by default. Each one changes one behavior, and with all of them off queries are handled as before. The startup log line `opt-in behavior` shows which are on.
+
+- `-failover-on-rcode`: when an upstream answers SERVFAIL or REFUSED, try the next one. The reply counts in `tsdnsproxy_upstream_errors_total` for that upstream. It doesn't put the upstream in backoff or clear an existing backoff, because one broken name is enough to cause it. If no upstream does better, the client gets the first error reply. An upstream that sent an error reply isn't asked again in the same query.
+- `-upstream-budget`: cap the total time one query spends on upstreams, across every upstream and retry. `50ms` to `30s`, `0` is off. It also caps rules with their own `timeout` and `retries`. An attempt cut short by the cap doesn't put its upstream in backoff.
+- `-translate-soa`: when a `translateid` rule gets A records from upstream and translation leaves the answer empty, add a synthetic SOA for the rule's domain with the shortest upstream TTL. The empty answer can then be cached and served stale.
+- `-validate-replies`: send a random ID with each upstream attempt and accept a reply only when its question matches the one asked. A UDP reply that doesn't match is ignored until a matching one arrives or the attempt times out. An error reply may leave out the question if it has no answers. `translateid` rules, and A and AAAA queries under `zone` rules, use only the records reached through the CNAME chain from the name asked. A CNAME loop, or a chain longer than 16, fails that upstream answer.
+- `-require-whois`: when the whois lookup for a client at a tailnet address fails, answer SERVFAIL. Without it, that client gets the proxy node's own grants, or only the rules file when one is loaded. Clients outside the tailnet address ranges are handled as before, and so is every client with `-grants=false`.
+- `-detach-whois`: run a whois lookup shared by several queries on its own context with the usual 5 second timeout. A client that gives up doesn't fail the lookup for the others.
+- `-normalize-queries`: build the query sent upstream from the question alone, with RD set and an EDNS record of the proxy's own. The DO and CD bits are kept because they are part of the cache key. Other header flags, EDNS options, and extra records from the client are dropped. The reply carries the client's RD bit. A query with an opcode other than the standard one gets NOTIMP.
+- `-detach-cache-load`: run an answer cache load on its own context with the query's deadline. A client that disconnects during the load doesn't cause a SERVFAIL to be cached for everyone who shares that entry.
+
 ### Status page
 
 `-ui-addr` (default `:80`) serves a one-page status site on the tailnet. `-ui-addr=` turns it off. From top to bottom:
@@ -495,6 +508,14 @@ Shown only in `-help-all`:
 | `-ui-proxy-name-header` | `TSDNSPROXY_UI_PROXY_NAME_HEADER` | empty, which uses `-ui-proxy-headers` |
 | `-ui-proxy-groups-header` | `TSDNSPROXY_UI_PROXY_GROUPS_HEADER` | empty, which uses `-ui-proxy-headers` |
 | `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
+| `-upstream-budget` | `TSDNSPROXY_UPSTREAM_BUDGET` | `0` (off) |
+| `-failover-on-rcode` | `TSDNSPROXY_FAILOVER_ON_RCODE` | `false` |
+| `-translate-soa` | `TSDNSPROXY_TRANSLATE_SOA` | `false` |
+| `-validate-replies` | `TSDNSPROXY_VALIDATE_REPLIES` | `false` |
+| `-require-whois` | `TSDNSPROXY_REQUIRE_WHOIS` | `false` |
+| `-detach-whois` | `TSDNSPROXY_DETACH_WHOIS` | `false` |
+| `-normalize-queries` | `TSDNSPROXY_NORMALIZE_QUERIES` | `false` |
+| `-detach-cache-load` | `TSDNSPROXY_DETACH_CACHE_LOAD` | `false` |
 
 ## Development
 

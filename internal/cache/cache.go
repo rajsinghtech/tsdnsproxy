@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -127,6 +128,47 @@ func (c *Cache[K, V]) GetOrSet(key K, loader func() (V, error)) (V, error) {
 	panicked = false
 	c.completeFlight(key, f, value, err)
 	return value, err
+}
+
+// GetOrSetDetached is GetOrSet with a loader that runs on its own context,
+// bounded by timeout. The loader keeps the values of the first caller's ctx
+// but not its cancellation. Each caller stops waiting when its own ctx ends,
+// and the load still finishes for the others and fills the cache.
+func (c *Cache[K, V]) GetOrSetDetached(ctx context.Context, key K, timeout time.Duration, loader func(context.Context) (V, error)) (V, error) {
+	c.mu.Lock()
+	if e, exists := c.entries[key]; exists && time.Now().Before(e.expiry) {
+		value := e.value
+		c.mu.Unlock()
+		return value, nil
+	}
+	f, ok := c.inflight[key]
+	if !ok {
+		f = &flight[V]{done: make(chan struct{})}
+		c.inflight[key] = f
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		go func() {
+			defer cancel()
+			var value V
+			var err error
+			defer func() {
+				if rec := recover(); rec != nil {
+					var zero V
+					value, err = zero, fmt.Errorf("loader panic: %v", rec)
+				}
+				c.completeFlight(key, f, value, err)
+			}()
+			value, err = loader(loadCtx)
+		}()
+	}
+	c.mu.Unlock()
+
+	select {
+	case <-f.done:
+		return f.val, f.err
+	case <-ctx.Done():
+		var zero V
+		return zero, ctx.Err()
+	}
 }
 
 func (c *Cache[K, V]) completeFlight(key K, f *flight[V], value V, err error) {
