@@ -256,7 +256,7 @@ func describeMatch(parser *grants.Parser, cfgs []grants.GrantConfig, qname strin
 		backend = strings.Join(grant.DNS, ", ")
 	} else if action == kindService {
 		backend = grant.Service
-	} else if action != kindIPNames && action != kindStatic {
+	} else if action != kindIPNames && action != kindStatic && action != kindNXDomain {
 		backend = "default"
 	}
 	source = "grant"

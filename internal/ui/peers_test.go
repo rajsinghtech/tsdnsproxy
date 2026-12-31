@@ -13,7 +13,7 @@ func examplePeers() []Peer {
 	return []Peer{
 		{
 			Node: "alice.example.ts.net", User: "alice@example.com", IPs: []string{"100.64.0.2"}, Origin: "grant",
-			Rules: []Rule{{Domain: "example.internal", Kind: "rewrite", Source: "grant", From: "grant 1 to alice.example.ts.net", Rewrite: "svc.example", Backends: []string{"10.0.0.53:53"}}},
+			Rules: []Rule{{Domain: "example.internal", Kind: "rewrite", Source: "grant", From: "grant 1 to alice.example.ts.net", Rewrite: "svc.example", Backends: []string{"10.0.0.53:53"}, Priority: 2}},
 			Caps:  []string{`{"example.internal":{"dns":["10.0.0.53:53"],"rewrite":"svc.example"},"token":"tskey-auth-secret"}`},
 		},
 		{
@@ -74,7 +74,7 @@ func TestPeersAccessTiers(t *testing.T) {
 		t.Fatalf("viewer: %d %s", code, raw)
 	}
 	r := self.Peers[0].Rules[0]
-	if r.Domain != "example.internal" || r.Kind != "rewrite" || r.From != "grant 1 to alice.example.ts.net" || r.Rewrite != "" || len(r.Backends) != 0 {
+	if r.Domain != "example.internal" || r.Kind != "rewrite" || r.From != "grant 1 to alice.example.ts.net" || r.Priority != 2 || r.Rewrite != "" || len(r.Backends) != 0 {
 		t.Fatalf("viewer rule %+v", r)
 	}
 	if len(self.Peers[0].Caps) != 0 || strings.Contains(raw, "server.example.ts.net") || strings.Contains(raw, "svc.example") {

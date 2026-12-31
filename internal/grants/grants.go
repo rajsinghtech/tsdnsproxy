@@ -45,12 +45,20 @@ type DNSGrant struct {
 	// Zone forwards every name under the key and translates private answers.
 	// It requires DNS and a positive TranslateID.
 	Zone *ZoneConfig `json:"zone,omitempty"`
+	// NXDomain answers NXDOMAIN for the key and every name under it without
+	// asking an upstream. It cannot be combined with any other field but
+	// Priority.
+	NXDomain bool `json:"nxdomain,omitempty"`
 	// Timeout bounds one attempt against one upstream for this rule.
 	// Empty uses -upstream-timeout.
 	Timeout string `json:"timeout,omitempty"`
 	// Retries is how many more passes over the upstreams follow a pass where
 	// every upstream failed. Nil uses -upstream-retries.
 	Retries *int `json:"retries,omitempty"`
+	// Priority decides between rules that match a name equally well, such
+	// as two grants that give the same key. The higher value wins. It never
+	// lets a rule beat a more specific one.
+	Priority int `json:"priority,omitempty"`
 	// Service answers A and AAAA for the exact key with the VIPs of this
 	// Tailscale Service, for example "svc:app". Addrs are used when the
 	// service is not in the netmap. TTL is the answer TTL in seconds.
@@ -204,7 +212,8 @@ func (p *Parser) ParseGrantsChecked(capMap tailcfg.PeerCapMap) ([]GrantConfig, [
 // A service rule matches only its own name.
 // Other domain rules match themselves and any name under them.
 // An exact static or service name beats a wildcard, a wildcard beats a zone
-// of the same parent, and a longer name beats a shorter one.
+// of the same parent, and a longer name beats a shorter one. Between equal
+// matches the higher priority wins, and the first one seen wins a full tie.
 func (p *Parser) FindBestMatch(queryDomain string, grants []GrantConfig) (string, DNSGrant, bool) {
 	queryDomain = NormalizeDomain(queryDomain)
 
@@ -223,7 +232,8 @@ func (p *Parser) FindBestMatch(queryDomain string, grants []GrantConfig) (string
 			if !ok {
 				continue
 			}
-			if !found || score > bestScore || (score == bestScore && len(domain) > len(bestMatch)) {
+			if !found || score > bestScore || (score == bestScore && (grant.Priority > bestGrant.Priority ||
+				(grant.Priority == bestGrant.Priority && len(domain) > len(bestMatch)))) {
 				bestMatch = domain
 				bestGrant = grant
 				bestScore = score
@@ -236,6 +246,7 @@ func (p *Parser) FindBestMatch(queryDomain string, grants []GrantConfig) (string
 }
 
 // MatchPrefix returns the longest CIDR-keyed grant that covers ip.
+// Between equal lengths the higher priority wins.
 func (p *Parser) MatchPrefix(ip netip.Addr, grants []GrantConfig) (netip.Prefix, DNSGrant, bool) {
 	var best netip.Prefix
 	var bestGrant DNSGrant
@@ -247,7 +258,7 @@ func (p *Parser) MatchPrefix(ip netip.Addr, grants []GrantConfig) (netip.Prefix,
 			if !ok || !prefix.Contains(ip) {
 				continue
 			}
-			if !found || prefix.Bits() > best.Bits() {
+			if !found || prefix.Bits() > best.Bits() || (prefix.Bits() == best.Bits() && grant.Priority > bestGrant.Priority) {
 				best = prefix
 				bestGrant = grant
 				found = true
@@ -306,6 +317,19 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 		if err != nil {
 			return DNSGrant{}, err
 		}
+	}
+
+	if dnsGrant.NXDomain {
+		if isPrefix {
+			return DNSGrant{}, fmt.Errorf("nxdomain cannot use CIDR key %s", domain)
+		}
+		if wildcard {
+			return DNSGrant{}, fmt.Errorf("nxdomain cannot use wildcard %s; the plain key already covers every name under it", NormalizeDomain(domain))
+		}
+		if err := validateNXDomain(NormalizeDomain(domain), dnsGrant); err != nil {
+			return DNSGrant{}, err
+		}
+		return dnsGrant, nil
 	}
 
 	hasFilter := len(dnsGrant.AllowIPs) > 0 || len(dnsGrant.DenyIPs) > 0

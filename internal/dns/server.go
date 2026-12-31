@@ -610,7 +610,7 @@ func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Durat
 	switch {
 	case !found:
 		d = budgeter.QueryBudget(unset, 0)
-	case grant.Static != nil, grant.IPNames != nil:
+	case grant.NXDomain, grant.Static != nil, grant.IPNames != nil:
 		d = constants.MinQueryTimeout
 	case grant.Zone != nil:
 		d = 2 * grant.Zone.TimeoutValue()
@@ -1157,6 +1157,8 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	}
 	kind := ruleKind(grant)
 	switch kind {
+	case kindNXDomain:
+		return s.handleNXDomain(query, domain)
 	case kindStatic:
 		return s.handleStatic(query, domain, &grant, src)
 	case kindIPNames:

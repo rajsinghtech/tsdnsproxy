@@ -4,6 +4,8 @@
 
 ### Added
 
+- A rule can set `priority`, an integer that defaults to 0. When two rules match a name equally well, for example two grants with the same domain or CIDR key, the higher priority wins. Before this the first rule delivered won, and grant delivery order is not guaranteed. Priority never beats a more specific match, and the status page shows it next to the rule kind. Older releases log `priority` in an ACL grant as an unknown field and ignore it, and reject a rules file that uses it.
+- A rule can answer NXDOMAIN: `{"blocked.example.com": {"nxdomain": true}}` returns an authoritative NXDOMAIN, with an SOA for negative caching (60 seconds), for the key and every name under it, for every query type, without asking an upstream. A longer key under it still applies. It can't be combined with any other field but `priority`, or used on a CIDR or wildcard key. The status page, query log, and per-rule metrics report it as kind `nxdomain`. Before this, the closest option was an `ipnames` zone whose `allowips` held no IPv4 prefix, which answered NOERROR with no records for the key itself. Older releases reject a rules file that uses `nxdomain`, and drop an ACL grant rule that uses it.
 - Opt-in flags for query handling, all off by default and listed by `-help-all`:
   - `-failover-on-rcode` (`TSDNSPROXY_FAILOVER_ON_RCODE`) tries the next upstream after a SERVFAIL or REFUSED reply and counts the reply as an upstream error, without putting the upstream in backoff. When no upstream does better, the first error reply is returned.
   - `-upstream-budget` (`TSDNSPROXY_UPSTREAM_BUDGET`) caps the total time one query spends on upstreams.
