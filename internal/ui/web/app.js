@@ -119,6 +119,48 @@ async function renderStatus() {
   body.appendChild(table(ruleHeaders, (c.rules || []).map(ruleRow)));
 }
 
+// linkify shows text with its http and https URLs as links.
+function linkify(text) {
+  const span = el("span", null);
+  String(text).split(/(https?:\/\/[^\s"<>]+)/).forEach((part, i) => {
+    if (!part) return;
+    if (i % 2 === 0) {
+      span.appendChild(document.createTextNode(part));
+      return;
+    }
+    const a = el("a", part);
+    a.href = part;
+    a.rel = "noopener noreferrer";
+    a.target = "_blank";
+    span.appendChild(a);
+  });
+  return span;
+}
+
+async function renderBlocked() {
+  const body = $("#blocked .body");
+  try {
+    const data = await getJSON("/api/blocked");
+    const list = data.domains || [];
+    const fallback = data.default_reason || "Blocked by DNS policy";
+    clear(body);
+    if (!list.length) {
+      body.appendChild(el("p", "No domains are blocked.", "muted"));
+      return;
+    }
+    body.appendChild(el("p", "Each domain and every name under it answers NXDOMAIN. Clients that send EDNS also get the reason as extended DNS error 15 (Blocked).", "muted"));
+    body.appendChild(table(["Domain", "Reason", "Source", "From"], list.map((b) => [
+      el("span", b.domain, "mono"),
+      b.reason ? linkify(b.reason) : el("span", fallback, "muted"),
+      b.source || "",
+      b.from || ""
+    ])));
+  } catch (err) {
+    clear(body);
+    body.appendChild(el("p", err.status === 403 ? "Blocked domains are not granted to you." : "Could not load blocked domains.", "muted"));
+  }
+}
+
 async function renderQueries() {
   const body = $("#queries .body");
   try {
@@ -238,6 +280,7 @@ async function refresh() {
   } catch (err) {
     $("#status").textContent = err.status === 403 ? "This page is not granted to you." : "The status page could not load.";
   }
+  await renderBlocked();
   await renderPeers();
   await renderQueries();
 }

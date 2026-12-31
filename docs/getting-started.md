@@ -75,7 +75,7 @@ A few things that trip people up:
 
 - The DNS rules grant must have the proxy as `dst`. That's how the proxy sees them.
 - `rajsingh.info/cap/tsdnsproxy` is the default capability name. If you use your own, start the proxy with the same `-cap-name`.
-- `tailnet://` tells the proxy to use subnet routes to reach `10.0.0.53`. A bare address doesn't.
+- `tailnet://` says the proxy reaches `10.0.0.53` over the tailnet. The proxy always accepts subnet routes, so a bare address works the same way; `direct://` would use the host network instead.
 - `allowips` should match what the subnet router advertises for the site.
 
 ## 2. Subnet router

@@ -14,6 +14,7 @@ import (
 // Metrics is a private Prometheus registry for one process.
 type Metrics struct {
 	reg          *prometheus.Registry
+	extra        extraMetrics
 	queries      *prometheus.CounterVec
 	latency      *prometheus.HistogramVec
 	upstreamErrs *prometheus.CounterVec
@@ -131,6 +132,7 @@ func New(opts Options) *Metrics {
 	}, func() float64 { return float64(m.callers.count()) })
 	reg.MustRegister(m.queries, m.latency, m.upstreamErrs, m.translations, m.inflight, m.refused, m.dropped, m.cacheHits, m.cacheMisses, m.cacheEvicts, m.cacheStale,
 		m.ruleHits, m.ruleNXDomain, m.ruleUpstreamErrs, m.ruleUpstreamDur, m.parseErrs, callers)
+	m.extra = newExtraMetrics(reg)
 	return m
 }
 
@@ -145,6 +147,9 @@ type GrantView struct {
 	FileError bool
 	// GrantErrorPeers is the number of peers serving last good grant rules.
 	GrantErrorPeers int
+	// InvalidRules and UnknownFieldRules count distinct bad grant rules.
+	InvalidRules      int
+	UnknownFieldRules int
 }
 
 var (
@@ -167,6 +172,7 @@ func (c grantCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- capGrantedDesc
 	ch <- rulesDesc
 	ch <- lastGoodDesc
+	ch <- invalidRulesDesc
 }
 
 func (c grantCollector) Collect(ch chan<- prometheus.Metric) {
@@ -184,6 +190,8 @@ func (c grantCollector) Collect(ch chan<- prometheus.Metric) {
 		fileErr = 1
 	}
 	ch <- prometheus.MustNewConstMetric(lastGoodDesc, prometheus.GaugeValue, float64(v.GrantErrorPeers), "grant")
+	ch <- prometheus.MustNewConstMetric(invalidRulesDesc, prometheus.GaugeValue, float64(v.InvalidRules), "invalid")
+	ch <- prometheus.MustNewConstMetric(invalidRulesDesc, prometheus.GaugeValue, float64(v.UnknownFieldRules), "unknown_field")
 	ch <- prometheus.MustNewConstMetric(lastGoodDesc, prometheus.GaugeValue, fileErr, "file")
 }
 

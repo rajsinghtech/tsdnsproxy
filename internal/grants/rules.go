@@ -121,6 +121,7 @@ func cloneGrantConfig(in GrantConfig) GrantConfig {
 		grant.DNS = append([]string(nil), grant.DNS...)
 		grant.AllowIPs = append([]string(nil), grant.AllowIPs...)
 		grant.DenyIPs = append([]string(nil), grant.DenyIPs...)
+		grant.ForwardTypes = append([]string(nil), grant.ForwardTypes...)
 		if grant.IPNames != nil {
 			cp := *grant.IPNames
 			cp.AllowSrc = append([]string(nil), grant.IPNames.AllowSrc...)

@@ -25,7 +25,7 @@ func (s *Server) handleZone(ctx context.Context, query *dnsmessage.Message, doma
 	}
 
 	// Both upstream asks share one deadline so a miss costs at most two timeouts.
-	upCtx, cancel := context.WithTimeout(ctx, timeout)
+	upCtx, cancel := backend.WithOwnTimeout(ctx, timeout)
 	defer cancel()
 	upstreamDown := false
 	if question.Type == dnsmessage.TypeAAAA {
@@ -54,11 +54,18 @@ func (s *Server) handleZone(ctx context.Context, query *dnsmessage.Message, doma
 		return upstream.Pack()
 	}
 
+	if len(grant.Zone.Fallback) == 0 && s.noDefaultUpstream() {
+		if upstream != nil && upstream.RCode != dnsmessage.RCodeServerFailure && upstream.RCode != dnsmessage.RCodeRefused {
+			return upstream.Pack()
+		}
+		return nil, fmt.Errorf("zone %s: upstream failed and %w", domain, errNoDefaultUpstream)
+	}
+
 	fallback, err := s.BackendMgr.CreateBackends(grant.Zone.Fallback)
 	if err != nil {
 		return nil, err
 	}
-	fbCtx, fbCancel := context.WithTimeout(ctx, timeout)
+	fbCtx, fbCancel := backend.WithOwnTimeout(ctx, timeout)
 	defer fbCancel()
 	resp, ferr := s.zoneAsk(fbCtx, fallback, query)
 	if ferr != nil {

@@ -84,6 +84,9 @@ func ruleKind(g grants.DNSGrant) string {
 // askUpstream sends raw to backends and records the ask under the query's rule.
 // Asks without a rule in ctx, such as status UI lookups, are not recorded.
 func (s *Server) askUpstream(ctx context.Context, backends []backend.Backend, raw []byte) ([]byte, error) {
+	if len(backends) == 0 && s.noDefaultUpstream() {
+		return nil, errNoDefaultUpstream
+	}
 	m, ok := ruleMatchFrom(ctx)
 	if !ok {
 		return s.BackendMgr.Query(ctx, backends, raw)

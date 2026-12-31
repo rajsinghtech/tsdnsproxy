@@ -49,6 +49,11 @@ type DNSGrant struct {
 	// asking an upstream. It cannot be combined with any other field but
 	// Priority.
 	NXDomain bool `json:"nxdomain,omitempty"`
+	// Reason says why an nxdomain rule blocks its names, such as a policy
+	// summary or a help URL. It is sent to EDNS clients as the RFC 8914
+	// extended error text and shown on the status page. Only nxdomain rules
+	// may set it.
+	Reason string `json:"reason,omitempty"`
 	// Timeout bounds one attempt against one upstream for this rule.
 	// Empty uses -upstream-timeout.
 	Timeout string `json:"timeout,omitempty"`
@@ -65,6 +70,14 @@ type DNSGrant struct {
 	Service string   `json:"service,omitempty"`
 	Addrs   []string `json:"addrs,omitempty"`
 	TTL     *int     `json:"ttl,omitempty"`
+	// Exact limits the rule to its own name. Subdomains fall through to a
+	// less specific rule.
+	Exact bool `json:"exact,omitempty"`
+	// StrictFilter drops addresses that AllowIPs and DenyIPs reject.
+	StrictFilter bool `json:"strictfilter,omitempty"`
+	// ForwardTypes lists extra query types (SRV, TXT, MX) a translateid rule
+	// asks its upstreams for.
+	ForwardTypes []string `json:"forwardtypes,omitempty"`
 }
 
 // IPPolicy builds the translation filter for this grant.
@@ -331,6 +344,9 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 		}
 		return dnsGrant, nil
 	}
+	if dnsGrant.Reason != "" {
+		return DNSGrant{}, fmt.Errorf("reason requires nxdomain for %s", NormalizeDomain(domain))
+	}
 
 	hasFilter := len(dnsGrant.AllowIPs) > 0 || len(dnsGrant.DenyIPs) > 0
 	hasTranslate := dnsGrant.TranslateID != nil
@@ -425,6 +441,10 @@ func (p *Parser) validateRule(domain string, dnsGrant DNSGrant) (DNSGrant, error
 	// Negative values select forwarding. Only a non-negative site id is bounded.
 	if id, ok := dnsGrant.ExplicitTranslateID(); ok && id > MaxTranslateID {
 		return DNSGrant{}, fmt.Errorf("translateid %d for %s is outside 0-%d", id, domain, MaxTranslateID)
+	}
+
+	if err := validateOptions(NormalizeDomain(domain), dnsGrant, isPrefix); err != nil {
+		return DNSGrant{}, err
 	}
 
 	return dnsGrant, nil

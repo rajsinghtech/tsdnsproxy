@@ -161,3 +161,33 @@ func TestLastGoodGrantsCarriesOutrankingRuleWhenItsGrantFails(t *testing.T) {
 		t.Fatalf("carried %d, matched %+v; want the priority 2 block kept", carried, grant)
 	}
 }
+
+func TestLastGoodGrantsPerRule(t *testing.T) {
+	var l lastGoodGrants
+	l.setPerRule(true)
+	rule := grants.DNSGrant{DNS: []string{"192.0.2.53"}}
+	l.apply("peer", []grants.GrantConfig{{"a.example.com": rule, "b.example.com": rule, "c.example.com": rule}}, nil)
+
+	// b fails and c is removed in the same update.
+	fail := []grants.ParseFailure{{Rule: "b.example.com", Err: errTest}}
+	out, carried := l.apply("peer", []grants.GrantConfig{{"a.example.com": rule}}, fail)
+	if carried != 1 || len(out[0]) != 1 {
+		t.Fatalf("carried %d: %v", carried, out)
+	}
+	if _, ok := out[0]["b.example.com"]; !ok {
+		t.Fatalf("failed rule not carried: %v", out)
+	}
+
+	// An unreadable value still keeps everything.
+	if _, carried := l.apply("peer", nil, []grants.ParseFailure{{Err: errTest}}); carried != 2 {
+		t.Fatalf("whole value carried %d, want 2", carried)
+	}
+
+	// Nothing left: removed rules must not return later.
+	if _, carried := l.apply("peer", nil, []grants.ParseFailure{{Rule: "new.example.com", Err: errTest}}); carried != 0 {
+		t.Fatalf("carried %d removed rules", carried)
+	}
+	if _, carried := l.apply("peer", nil, fail); carried != 0 {
+		t.Fatalf("removed rule came back")
+	}
+}

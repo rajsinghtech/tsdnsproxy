@@ -699,3 +699,19 @@ func TestValidateRepliesChecksStream(t *testing.T) {
 		t.Fatalf("err %v, want the error reply without a question", err)
 	}
 }
+
+func TestBudgetCapKeepsBackoffForOwnDeadline(t *testing.T) {
+	m := testManager()
+	m.SetPolicy(Policy{Timeout: 5 * time.Second, Retries: 0})
+	m.SetOptions(Options{Budget: 10 * time.Second})
+	outer, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ctx, cancelOwn := WithOwnTimeout(outer, 50*time.Millisecond)
+	defer cancelOwn()
+	if _, err := m.Query(ctx, []Backend{hangBackend{"192.0.2.1:53"}}, optInQuery(t, 7)); err == nil {
+		t.Fatal("query succeeded")
+	}
+	if !m.isUnhealthy("192.0.2.1:53") {
+		t.Error("a timeout under the caller's own deadline did not back off")
+	}
+}

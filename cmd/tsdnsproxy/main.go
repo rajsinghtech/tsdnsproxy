@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -30,7 +29,6 @@ import (
 	"github.com/rajsinghtech/tsdnsproxy/internal/ui"
 	"github.com/rajsinghtech/tsdnsproxy/internal/vip"
 	"github.com/rajsinghtech/tsdnsproxy/internal/wif"
-	"tailscale.com/client/local"
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
@@ -125,6 +123,12 @@ func retry(ctx context.Context, maxRetries int, delay time.Duration, backoffFunc
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "validate" {
+		os.Exit(runValidate(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "check-config" {
+		os.Exit(runCheckConfig(os.Args[2:], os.Getenv, os.Environ(), os.Stdout, os.Stderr))
+	}
 	hostinfo.SetApp("tsdnsproxy")
 
 	cfg, err := config.Parse(os.Args[1:], os.Getenv)
@@ -145,6 +149,9 @@ func main() {
 	log.SetOutput(logging.Writer(slog.LevelInfo))
 	verbose := logLevel <= slog.LevelDebug
 	slog.Info("starting", "version", version, "log_level", cfg.LogLevel)
+	if err := checkUnknownEnv(cfg.UnknownEnv, os.Environ()); err != nil {
+		log.Fatal(err)
+	}
 
 	grantParser, err := grants.NewParserWithName(cfg.CapName)
 	if err != nil {
@@ -216,7 +223,8 @@ func main() {
 		fileErr, _ := rules.LastError()
 		peers, _ := grantParseErrors()
 		return metrics.GrantView{CapName: st.CapName, Granted: st.Granted, GrantRules: st.GrantRules, FileRules: st.FileRules,
-			FileError: fileErr != "", GrantErrorPeers: peers}
+			FileError: fileErr != "", GrantErrorPeers: peers,
+			InvalidRules: st.InvalidRules, UnknownFieldRules: st.UnknownFieldRules}
 	})
 	if rules != nil {
 		rules.OnError = func(error) { proxyMetrics.RulesParseError("file") }
@@ -265,11 +273,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("default DNS servers: %v", err)
 	}
-	needRoutes, err := needsTailnetRoutes(defaultServers, rules)
-	if err != nil {
-		log.Fatalf("backend dial: %v", err)
-	}
-	log.Printf("using DNS servers: %v (tailnet-routes=%v)", defaultServers, needRoutes)
+	log.Printf("using DNS servers: %v", defaultServers)
 
 	s := &tsnet.Server{
 		Dir:      cfg.StateDir,
@@ -329,16 +333,14 @@ func main() {
 		// LocalClient might become available later, but we'll continue
 	}
 
-	routes := &routeGate{}
+	// tsnet starts every boot with RouteAll=false on Linux, and grant
+	// upstreams are only known per query. Accept routes before Up so the
+	// first netmap already routes tailnet:// upstreams, including 4via6.
+	// A failure here is retried after Up.
 	if lc != nil {
-		routes.SetClient(lc)
-	}
-	// Enable RouteAll BEFORE calling Up() so subnet routes are accepted
-	// in the initial WireGuard configuration. A failure here is retried after Up.
-	if needRoutes && lc != nil {
-		log.Print("turning on subnet routes before tailnet up...")
-		if err := enableAcceptRoutes(ctx, lc); err != nil {
-			log.Printf("warning: failed to enable routes early: %v", err)
+		log.Print("accepting subnet routes before tailnet up...")
+		if err := acceptRoutes(ctx, lc); err != nil {
+			log.Printf("warning: failed to accept subnet routes before up: %v", err)
 		}
 	}
 
@@ -347,13 +349,12 @@ func main() {
 	defer whoisCache.Close()
 	defer grantCache.Close()
 
-	// Bare addresses dial with tsnet, which reaches non-tailnet addresses over
-	// the host network. An explicit tailnet:// address also accepts subnet
-	// routes, and direct:// always uses the host network.
+	// Bare and tailnet:// addresses dial with tsnet, which reaches tailnet
+	// nodes and subnet routes over the tailnet and other addresses over the
+	// host network. direct:// always uses the host network.
 	backendMgr, err := backend.NewManager(defaultServers, backend.Dialers{
-		Direct:        backend.HostDialer(),
-		Tailnet:       s,
-		TailnetRoutes: backend.NewEnsuringDialer(s, routes.Ensure),
+		Direct:  backend.HostDialer(),
+		Tailnet: s,
 	}, logf(verbose))
 	if err != nil {
 		log.Fatalf("backend dial: %v", err)
@@ -377,32 +378,35 @@ func main() {
 	}
 	serviceVIPs := &vip.Table{}
 	dnsServer := &dns.Server{
-		ServiceVIPs:     serviceVIPs,
-		TSServer:        s,
-		LocalClient:     localClient,
-		WhoisCache:      whoisCache,
-		GrantCache:      grantCache,
-		GrantParser:     grantParser,
-		BackendMgr:      backendMgr,
-		Logf:            logf(verbose),
-		Logger:          slog.Default(),
-		LogQueries:      cfg.LogQueries,
-		Metrics:         proxyMetrics,
-		Ready:           ready,
-		Rules:           rules,
-		RulesOnly:       !cfg.Grants,
-		RefuseUnmatched: cfg.RefuseUnmatched(),
-		MaxUDP:          cfg.MaxUDPBytes,
-		MaxInflight:     cfg.MaxInflight,
-		RatePerSec:      cfg.RateLimit,
-		RateBurst:       cfg.RateBurst,
-		AnswerCacheSize: cfg.AnswerCacheSize,
-		AnswerMinTTL:    cfg.AnswerMinTTL,
-		AnswerMaxTTL:    cfg.AnswerMaxTTL,
-		ServeStale:      cfg.ServeStale,
-		Version:         version,
-		Started:         time.Now(),
-		HistoryLimit:    cfg.UIHistory,
+		ServiceVIPs:           serviceVIPs,
+		TSServer:              s,
+		LocalClient:           localClient,
+		WhoisCache:            whoisCache,
+		GrantCache:            grantCache,
+		GrantParser:           grantParser,
+		BackendMgr:            backendMgr,
+		Logf:                  logf(verbose),
+		Logger:                slog.Default(),
+		LogQueries:            cfg.LogQueries,
+		Metrics:               proxyMetrics,
+		Ready:                 ready,
+		Rules:                 rules,
+		RulesOnly:             !cfg.Grants,
+		RefuseUnmatched:       cfg.RefuseUnmatched(),
+		RefuseDefaultUpstream: cfg.RefuseDefaultUpstream,
+		LastGoodPerRule:       cfg.LastGoodPerRule,
+		PeerAPIACL:            cfg.PeerAPIACL,
+		MaxUDP:                cfg.MaxUDPBytes,
+		MaxInflight:           cfg.MaxInflight,
+		RatePerSec:            cfg.RateLimit,
+		RateBurst:             cfg.RateBurst,
+		AnswerCacheSize:       cfg.AnswerCacheSize,
+		AnswerMinTTL:          cfg.AnswerMinTTL,
+		AnswerMaxTTL:          cfg.AnswerMaxTTL,
+		ServeStale:            cfg.ServeStale,
+		Version:               version,
+		Started:               time.Now(),
+		HistoryLimit:          cfg.UIHistory,
 	}
 	dnsServer.TranslateSOA = cfg.TranslateSOA
 	dnsServer.ValidateReplies = cfg.ValidateReplies
@@ -420,8 +424,12 @@ func main() {
 	if lc != nil {
 		dnsServer.SetLocalClient(lc)
 	}
+	if cfg.PeerAPIACL != config.PeerAPIACLOff {
+		proxyMetrics.InitPeerAPIACL(cfg.PeerAPIACL)
+	}
+	dnsServer.SetPeerACLListeners(cfg.ListenAddrs)
 	dnsServer.UsePeerAPI()
-	slog.Info("handling peerapi dns queries")
+	slog.Info("handling peerapi dns queries", "peerapi_acl", cfg.PeerAPIACL)
 
 	log.Printf("waiting for tailnet...")
 
@@ -454,7 +462,6 @@ func main() {
 		}
 	}
 	dnsServer.SetLocalClient(lc)
-	routes.SetClient(lc)
 	// Up returns once the backend is Running, so the first netmap is in.
 	grantCheck.Fetch = lc.DebugPacketFilterRules
 	go grantCheck.Run(ctx)
@@ -510,11 +517,8 @@ func main() {
 		}
 	}
 
-	if needRoutes {
-		log.Print("accepting subnet routes...")
-		if err := routes.Ensure(ctx); err != nil {
-			log.Fatalf("failed to enable accepting routes: %v", err)
-		}
+	if err := acceptRoutes(ctx, lc); err != nil {
+		log.Fatalf("failed to accept subnet routes: %v", err)
 	}
 
 	// Log peer status to help diagnose subnet route issues
@@ -559,12 +563,17 @@ func main() {
 }
 
 // hostOrOverrideDNS returns the default upstreams: -override-dns when set,
-// otherwise the nameservers in resolvConf.
+// otherwise the nameservers in resolvConf. Host nameservers get direct://,
+// since subnet routes are always accepted and one could cover a host
+// resolver such as the cluster DNS service.
 func hostOrOverrideDNS(override, resolvConf string) ([]string, error) {
 	if strings.TrimSpace(override) == "" {
 		servers, err := readResolvConf(resolvConf)
 		if err != nil {
 			return nil, err
+		}
+		for i, server := range servers {
+			servers[i] = string(backend.DialDirect) + "://" + server
 		}
 		log.Printf("using host DNS servers: %v", servers)
 		return servers, nil
@@ -583,79 +592,36 @@ func hostOrOverrideDNS(override, resolvConf string) ([]string, error) {
 	return servers, nil
 }
 
-// needsTailnetRoutes reports whether a default upstream or a rules file
-// upstream uses tailnet://, which needs subnet routes from the start.
-func needsTailnetRoutes(defaults []string, rules *grants.RulesFile) (bool, error) {
-	need, err := backend.ExplicitTailnet(defaults)
-	if err != nil || need || rules == nil {
-		return need, err
-	}
-	cfg, ok := rules.Current()
-	if !ok {
-		return false, nil
-	}
-	var dns []string
-	for _, grant := range cfg {
-		dns = append(dns, grant.DNS...)
-	}
-	return backend.ExplicitTailnet(dns)
+// prefsEditor is the part of the LocalAPI client that acceptRoutes uses.
+type prefsEditor interface {
+	GetPrefs(ctx context.Context) (*ipn.Prefs, error)
+	EditPrefs(ctx context.Context, mp *ipn.MaskedPrefs) (*ipn.Prefs, error)
 }
 
-// routeGate turns on subnet routes once, and retries when a previous attempt failed.
-type routeGate struct {
-	mu sync.Mutex
-	lc *local.Client
-	on bool
-}
-
-func (g *routeGate) SetClient(lc *local.Client) {
-	g.mu.Lock()
-	g.lc = lc
-	g.mu.Unlock()
-}
-
-func (g *routeGate) Ensure(ctx context.Context) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.on {
-		return nil
-	}
-	if g.lc == nil {
-		return fmt.Errorf("tailnet local client is not available")
-	}
-	if err := enableAcceptRoutes(ctx, g.lc); err != nil {
-		return err
-	}
-	g.on = true
-	return nil
-}
-
-// enableAcceptRoutes sets RouteAll so tailnet:// upstreams can be reached
-// through subnet routes.
-func enableAcceptRoutes(ctx context.Context, lc *local.Client) error {
+// acceptRoutes sets RouteAll so upstreams behind subnet routers, including
+// 4via6 routes, are dialed over the tailnet. It does nothing when RouteAll is
+// already set.
+func acceptRoutes(ctx context.Context, lc prefsEditor) error {
 	prefs, err := lc.GetPrefs(ctx)
 	if err != nil {
 		return err
 	}
-
-	log.Printf("current RouteAll preference: %v", prefs.RouteAll)
-
-	if !prefs.RouteAll {
-		log.Print("setting RouteAll=true via EditPrefs...")
-		newPrefs, err := lc.EditPrefs(ctx, &ipn.MaskedPrefs{
-			Prefs: ipn.Prefs{
-				RouteAll: true,
-			},
-			RouteAllSet: true,
-		})
-		if err != nil {
-			return err
-		}
-		log.Printf("EditPrefs succeeded, new RouteAll: %v", newPrefs.RouteAll)
-	} else {
-		log.Print("RouteAll already enabled, skipping EditPrefs")
+	if prefs.RouteAll {
+		log.Print("RouteAll already enabled")
+		return nil
 	}
-
+	log.Print("setting RouteAll=true via EditPrefs...")
+	newPrefs, err := lc.EditPrefs(ctx, &ipn.MaskedPrefs{
+		Prefs:       ipn.Prefs{RouteAll: true},
+		RouteAllSet: true,
+	})
+	if err != nil {
+		return err
+	}
+	if !newPrefs.RouteAll {
+		return fmt.Errorf("RouteAll is still false after EditPrefs")
+	}
+	log.Print("RouteAll=true")
 	return nil
 }
 
