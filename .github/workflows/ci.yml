@@ -15,14 +15,26 @@ jobs:
   commit-emails:
     name: Commit Emails
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - name: Check commit emails
+        if: github.event_name == 'pull_request'
         run: .github/scripts/check-commit-emails.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+      - name: Check pushed commit emails
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            .github/scripts/check-commit-emails.sh "${BEFORE}..${AFTER}"
+          else
+            .github/scripts/check-commit-emails.sh "${AFTER}^!"
+          fi
 
   test-and-lint:
     name: Test and Lint
