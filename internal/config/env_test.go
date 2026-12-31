@@ -53,25 +53,23 @@ func TestOptInFlags(t *testing.T) {
 		{"translate-soa", "TSDNSPROXY_TRANSLATE_SOA", func(c Config) bool { return c.TranslateSOA }},
 		{"validate-replies", "TSDNSPROXY_VALIDATE_REPLIES", func(c Config) bool { return c.ValidateReplies }},
 		{"require-whois", "TSDNSPROXY_REQUIRE_WHOIS", func(c Config) bool { return c.RequireWhois }},
-		{"detach-whois", "TSDNSPROXY_DETACH_WHOIS", func(c Config) bool { return c.DetachWhois }},
 		{"normalize-queries", "TSDNSPROXY_NORMALIZE_QUERIES", func(c Config) bool { return c.NormalizeQueries }},
-		{"detach-cache-load", "TSDNSPROXY_DETACH_CACHE_LOAD", func(c Config) bool { return c.DetachCacheLoad }},
 	}
 	base, err := parse(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, f := range flags {
-		if f.get(base) {
-			t.Errorf("-%s is on by default", f.flag)
+		if !f.get(base) {
+			t.Errorf("-%s is off by default", f.flag)
 		}
-		byFlag, err := parse([]string{"-" + f.flag}, nil)
+		byFlag, err := parse([]string{"-" + f.flag + "=false"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		byEnv, err := parse(nil, func(k string) string {
 			if k == f.env {
-				return "true"
+				return "false"
 			}
 			return ""
 		})
@@ -79,7 +77,7 @@ func TestOptInFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		for j, other := range flags {
-			if byFlagOn, byEnvOn := other.get(byFlag), other.get(byEnv); byFlagOn != (i == j) || byEnvOn != (i == j) {
+			if byFlagOn, byEnvOn := other.get(byFlag), other.get(byEnv); byFlagOn == (i == j) || byEnvOn == (i == j) {
 				t.Errorf("setting -%s: -%s is %v by flag and %v by env", f.flag, other.flag, byFlagOn, byEnvOn)
 			}
 		}
@@ -88,7 +86,7 @@ func TestOptInFlags(t *testing.T) {
 
 func TestUpstreamBudgetFlag(t *testing.T) {
 	cfg, err := parse(nil, nil)
-	if err != nil || cfg.UpstreamBudget != 0 {
+	if err != nil || cfg.UpstreamBudget != 8*time.Second {
 		t.Fatalf("default %s, %v", cfg.UpstreamBudget, err)
 	}
 	cfg, err = parse(nil, func(k string) string {

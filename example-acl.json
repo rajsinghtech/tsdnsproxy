@@ -17,6 +17,7 @@
     {
       "src": ["alice@example.com"],
       "dst": ["tag:tsdnsproxy"],
+      "ip": ["udp:53", "tcp:53"],
       "app": {
         "rajsingh.info/cap/tsdnsproxy": [
           {
@@ -29,6 +30,10 @@
               "dns": ["direct://10.0.0.53:53"],
               "rewrite": "example.internal",
               "translateid": -1
+            },
+            "ads.example.com": {
+              "nxdomain": true,
+              "reason": "Ads are blocked"
             },
             "site.example": {
               "ipnames": {

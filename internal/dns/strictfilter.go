@@ -53,10 +53,19 @@ func strictFilter(resp *dnsmessage.Message, g *grants.DNSGrant, domain string) {
 	resp.Additionals = keep(resp.Additionals)
 	if had != len(resp.Answers) {
 		resp.AuthenticData = false
-		if len(resp.Answers) == 0 && len(soaRecords(resp.Authorities)) == 0 {
+		if onlyAliases(resp.Answers) && len(soaRecords(resp.Authorities)) == 0 {
 			resp.Authorities = append(resp.Authorities, strictSOA(domain)...)
 		}
 	}
+}
+
+func onlyAliases(rs []dnsmessage.Resource) bool {
+	for _, rr := range rs {
+		if rr.Header.Type != dnsmessage.TypeCNAME {
+			return false
+		}
+	}
+	return true
 }
 
 func strictSOA(domain string) []dnsmessage.Resource {

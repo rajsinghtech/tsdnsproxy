@@ -13,6 +13,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/peercap"
 	"tailscale.com/types/ipproto"
 	"tailscale.com/types/netmap"
 	"tailscale.com/wgengine/filter"
@@ -80,15 +81,26 @@ func mayReach(f *filter.Filter, src, dst netip.Addr, port uint16) bool {
 // peerMayQuery reports whether the packet filter lets the PeerAPI caller
 // reach a DNS endpoint of this node over UDP or TCP: port 53 or a custom
 // listen port on the node's address, or the port of a hosted Service on its
-// VIP. Tailscale lets PeerAPI traffic past that filter, so it is checked here.
+// VIP, or whether the peer holds a grant under the capability. Tailscale lets PeerAPI traffic past that filter, so it is checked here.
 func (s *Server) peerMayQuery(h ipnlocal.PeerAPIHandler, src netip.Addr) bool {
 	f := s.packetFilter()
 	self := h.Self()
+	if lb := h.LocalBackend(); lb != nil {
+		// h.Self() dates from when the connection opened.
+		if nm := lb.NetMapNoPeers(); nm != nil && nm.SelfNode.Valid() {
+			self = nm.SelfNode
+		}
+	}
 	if f == nil || !self.Valid() {
 		return false
 	}
 	if peer := h.Peer(); peer.Valid() && (peer.IsJailed() || peer.UnsignedPeerAPIOnly()) {
 		return false
+	}
+	// A grant of DNS rules to this peer is explicit permission to ask, even
+	// when the grant lists no ports.
+	if !s.RulesOnly && len(h.PeerCaps()[peercap.Cap(s.capName())]) > 0 {
+		return true
 	}
 	t := s.peerTargets
 	if t == nil {
@@ -153,7 +165,10 @@ func (s *Server) refusePeerQuery(pc *replyConn, addr net.Addr, query []byte) {
 	}
 	qname, qtype := "", ""
 	if len(msg.Questions) > 0 {
-		qname, qtype = msg.Questions[0].Name.String(), msg.Questions[0].Type.String()
+		qtype = msg.Questions[0].Type.String()
+		if validateQueryName(msg.Questions[0].Name) == nil {
+			qname = msg.Questions[0].Name.String()
+		}
 	}
 	raw, err := refusedResponse(&msg)
 	if err != nil {

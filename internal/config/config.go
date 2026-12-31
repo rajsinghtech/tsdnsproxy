@@ -78,9 +78,7 @@ type Config struct {
 	TranslateSOA     bool
 	ValidateReplies  bool
 	RequireWhois     bool
-	DetachWhois      bool
 	NormalizeQueries bool
-	DetachCacheLoad  bool
 }
 
 // proxyHeaderPresets maps -ui-proxy-headers to the login, name, and groups
@@ -128,6 +126,11 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.normalizeExtra()
+	burstSet := strings.TrimSpace(getenv("TSDNSPROXY_RATE_BURST")) != ""
+	fs.Visit(func(f *flag.Flag) { burstSet = burstSet || f.Name == "rate-burst" })
+	if !burstSet {
+		cfg.RateBurst = defaultBurst(cfg.RateLimit)
+	}
 	cfg.CapName = strings.TrimSpace(cfg.CapName)
 	cfg.Unmatched = strings.ToLower(strings.TrimSpace(cfg.Unmatched))
 	cfg.UIViewers = splitList(raw.viewers)
@@ -179,7 +182,7 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.AdvertiseTags, "advertise-tags", getenv("TSDNSPROXY_ADVERTISE_TAGS"), "comma-separated ACL tags")
 	fs.StringVar(&cfg.OverrideDNS, "override-dns", getenv("TSDNSPROXY_OVERRIDE_DNS"), "comma-separated default DNS servers")
 	fs.DurationVar(&cfg.PeerCacheTTL, "peer-cache-ttl", env.duration("peer-cache-ttl", "TSDNSPROXY_PEER_CACHE_TTL", constants.DefaultCacheExpiry), "whois and grant cache TTL")
-	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", ":8080"), "address for /health, /ready, and /metrics")
+	fs.StringVar(&cfg.HTTPAddr, "http-addr", envOr(getenv, "TSDNSPROXY_HTTP_ADDR", "127.0.0.1:8080"), "address for /health, /ready, and /metrics")
 	fs.StringVar(&cfg.ListenAddrs, "listen-addrs", envOr(getenv, "TSDNSPROXY_LISTEN_ADDRS", "tailscale"), "comma-separated DNS listen addresses; svc:dns or svc:dns@5353 also hosts a Tailscale Service")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr(getenv, "TSDNSPROXY_LOG_LEVEL", "info"), "log level: debug, info, warn, or error")
 	fs.BoolVar(&cfg.LogQueries, "log-queries", env.bool("log-queries", "TSDNSPROXY_LOG_QUERIES"), "log every query at info with the caller, matched rule, cache state, and upstream")
@@ -189,8 +192,8 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.Unmatched, "unmatched", envOr(getenv, "TSDNSPROXY_UNMATCHED", UnmatchedForward), "names that match no rule: forward to the default upstreams, or refuse")
 	fs.IntVar(&cfg.MaxInflight, "max-inflight", env.int("max-inflight", "TSDNSPROXY_MAX_INFLIGHT", constants.WorkerPoolSize), "maximum queries handled at once")
 	fs.IntVar(&cfg.MaxUDPBytes, "max-udp-bytes", env.int("max-udp-bytes", "TSDNSPROXY_MAX_UDP_BYTES", constants.DefaultMaxUDP), "maximum UDP response size")
-	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", 0), "queries per second per client, 0 disables")
-	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 50), "per-client rate limit burst")
+	fs.Float64Var(&cfg.RateLimit, "rate-limit", env.float("rate-limit", "TSDNSPROXY_RATE_LIMIT", constants.DefaultRateLimit), "queries per second per client, 0 disables")
+	fs.IntVar(&cfg.RateBurst, "rate-burst", env.int("rate-burst", "TSDNSPROXY_RATE_BURST", 0), "per-client rate limit burst; unset means twice -rate-limit, at least 50")
 	fs.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", env.duration("upstream-timeout", "TSDNSPROXY_UPSTREAM_TIMEOUT", backend.DefaultTimeout), "timeout for one attempt against one upstream")
 	fs.IntVar(&cfg.UpstreamRetries, "upstream-retries", env.int("upstream-retries", "TSDNSPROXY_UPSTREAM_RETRIES", backend.DefaultRetries), "extra passes over the upstreams after every upstream failed")
 	fs.DurationVar(&cfg.ServeStale, "serve-stale", env.duration("serve-stale", "TSDNSPROXY_SERVE_STALE", constants.DefaultServeStale), "how long an expired answer may be served when upstream fails, 0 disables")
@@ -207,14 +210,12 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.StringVar(&cfg.UIProxyGroupsHeader, "ui-proxy-groups-header", getenv("TSDNSPROXY_UI_PROXY_GROUPS_HEADER"), "comma-separated groups header from a trusted proxy; overrides -ui-proxy-headers")
 	fs.IntVar(&cfg.UIHistory, "ui-history", env.int("ui-history", "TSDNSPROXY_UI_HISTORY", 1000), "recent DNS queries to keep; 0 disables the log")
 	fs.IntVar(&cfg.MetricsRuleLimit, "metrics-rule-limit", env.int("metrics-rule-limit", "TSDNSPROXY_METRICS_RULE_LIMIT", constants.DefaultMetricsRuleLimit), "rule keys with their own metrics label; later keys are labeled other")
-	fs.DurationVar(&cfg.UpstreamBudget, "upstream-budget", env.duration("upstream-budget", "TSDNSPROXY_UPSTREAM_BUDGET", 0), "cap on the total time one query spends on upstreams, 0 disables")
-	fs.BoolVar(&cfg.FailoverOnRCode, "failover-on-rcode", env.bool("failover-on-rcode", "TSDNSPROXY_FAILOVER_ON_RCODE"), "try the next upstream after a SERVFAIL or REFUSED reply")
-	fs.BoolVar(&cfg.TranslateSOA, "translate-soa", env.bool("translate-soa", "TSDNSPROXY_TRANSLATE_SOA"), "add a synthetic SOA to an answer that translation left empty, so it can be cached")
-	fs.BoolVar(&cfg.ValidateReplies, "validate-replies", env.bool("validate-replies", "TSDNSPROXY_VALIDATE_REPLIES"), "use a random ID per upstream query and accept only replies for the name asked")
-	fs.BoolVar(&cfg.RequireWhois, "require-whois", env.bool("require-whois", "TSDNSPROXY_REQUIRE_WHOIS"), "answer SERVFAIL when the whois lookup for a tailnet client fails")
-	fs.BoolVar(&cfg.DetachWhois, "detach-whois", env.bool("detach-whois", "TSDNSPROXY_DETACH_WHOIS"), "run a shared whois lookup independently of the client that started it")
-	fs.BoolVar(&cfg.NormalizeQueries, "normalize-queries", env.bool("normalize-queries", "TSDNSPROXY_NORMALIZE_QUERIES"), "send upstream a query with RD set, its own EDNS record, and the standard opcode")
-	fs.BoolVar(&cfg.DetachCacheLoad, "detach-cache-load", env.bool("detach-cache-load", "TSDNSPROXY_DETACH_CACHE_LOAD"), "run a shared answer cache load independently of the client that started it")
+	fs.DurationVar(&cfg.UpstreamBudget, "upstream-budget", env.duration("upstream-budget", "TSDNSPROXY_UPSTREAM_BUDGET", constants.DefaultUpstreamBudget), "cap on the total time one query spends on upstreams, 0 disables")
+	fs.BoolVar(&cfg.FailoverOnRCode, "failover-on-rcode", env.boolDefault("failover-on-rcode", "TSDNSPROXY_FAILOVER_ON_RCODE", true), "try the next upstream after a SERVFAIL or REFUSED reply")
+	fs.BoolVar(&cfg.TranslateSOA, "translate-soa", env.boolDefault("translate-soa", "TSDNSPROXY_TRANSLATE_SOA", true), "add a synthetic SOA to an answer that translation left empty, so it can be cached")
+	fs.BoolVar(&cfg.ValidateReplies, "validate-replies", env.boolDefault("validate-replies", "TSDNSPROXY_VALIDATE_REPLIES", true), "use a random ID per upstream query and accept only replies for the name asked")
+	fs.BoolVar(&cfg.RequireWhois, "require-whois", env.boolDefault("require-whois", "TSDNSPROXY_REQUIRE_WHOIS", true), "answer SERVFAIL when the whois lookup for a tailnet client fails")
+	fs.BoolVar(&cfg.NormalizeQueries, "normalize-queries", env.boolDefault("normalize-queries", "TSDNSPROXY_NORMALIZE_QUERIES", true), "send upstream a query with RD set, its own EDNS record, and the standard opcode")
 	registerExtraFlags(fs, cfg, getenv, env)
 }
 

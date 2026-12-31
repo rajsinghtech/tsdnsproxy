@@ -40,9 +40,7 @@ var advancedFlags = map[string]bool{
 	"translate-soa":          true,
 	"validate-replies":       true,
 	"require-whois":          true,
-	"detach-whois":           true,
 	"normalize-queries":      true,
-	"detach-cache-load":      true,
 }
 
 // helpArg reports whether args ask for help, and for which flags.

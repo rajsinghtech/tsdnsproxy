@@ -52,3 +52,16 @@ func TestDetachWhoisIsCounted(t *testing.T) {
 	}
 	wantMetrics(t, s.Metrics, `tsdnsproxy_whois_lookups_total{result="miss_ok"} 1`, `tsdnsproxy_whois_lookups_total{result="hit"} 1`)
 }
+
+func TestRuleNamedDefaultIsNotUnmatched(t *testing.T) {
+	s := serverWithGrants(t, mustStaticRules(t, `{"default": {"dns": ["192.0.2.53"]}}`), ipv4Backend([4]byte{192, 0, 2, 1}))
+	s.Unmatched = ui.NewUnmatchedTracker(8)
+	askFrom(t, s, "100.64.0.2", "default.", dnsmessage.TypeA)
+	if n := s.Unmatched.Report().Tracked; n != 0 {
+		t.Fatalf("tracked %d", n)
+	}
+	askFrom(t, s, "100.64.0.2", "other.example.com.", dnsmessage.TypeA)
+	if n := s.Unmatched.Report().Tracked; n != 1 {
+		t.Fatalf("tracked %d", n)
+	}
+}

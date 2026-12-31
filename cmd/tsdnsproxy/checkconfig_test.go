@@ -38,6 +38,8 @@ func TestRunCheckConfig(t *testing.T) {
 		{nil, []string{"TSDNSPROXY_UNMATCHD=refuse"}, 1},
 		{[]string{"-unmatched=drop"}, nil, 1},
 		{[]string{"-rules-file", bad}, nil, 1},
+		{[]string{"-override-dns=foo://192.0.2.1"}, nil, 1},
+		{[]string{"-override-dns=192.0.2.1"}, nil, 0},
 		{[]string{"-help"}, nil, 0},
 	} {
 		var out, errb bytes.Buffer

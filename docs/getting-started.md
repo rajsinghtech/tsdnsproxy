@@ -110,7 +110,7 @@ Check the startup log (JSON on stderr) for:
 - `"msg":"configuration"` with `"cap_name":"rajsingh.info/cap/tsdnsproxy"`
 - `"msg":"starting DNS server"`
 
-`/ready` on port 8080 returns 200 once it's up. Find the proxy's tailnet IP with `tailscale status`. This guide uses `100.64.0.53`.
+`http://127.0.0.1:8080/ready` returns 200 once it's up. Find the proxy's tailnet IP with `tailscale status`. This guide uses `100.64.0.53`.
 
 ## 4. Split DNS
 
@@ -135,6 +135,8 @@ $ dig @100.64.0.53 nas.home.example.com A
 ```
 
 The empty A answer is expected. A translated name only has an AAAA record.
+
+Names outside `home.example.com` are forwarded to the host's resolvers. If the proxy should answer only your private zones, add `-unmatched=refuse`.
 
 Then through MagicDNS:
 

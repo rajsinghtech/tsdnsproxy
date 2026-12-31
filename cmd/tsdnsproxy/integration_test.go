@@ -267,7 +267,7 @@ func TestTailnetIntegration(t *testing.T) {
 	mr.PacketFilter = []tailcfg.FilterRule{
 		{SrcIPs: []string{allowed.ip.String()}, DstPorts: []tailcfg.NetPortRange{{IP: "*", Ports: tailcfg.PortRange{First: 53, Last: 53}}}},
 		{SrcIPs: []string{denied.ip.String()}, DstPorts: []tailcfg.NetPortRange{{IP: "*", Ports: tailcfg.PortRange{First: 80, Last: 80}}}},
-		{SrcIPs: []string{"*"}, CapGrant: []tailcfg.CapGrant{{Dsts: []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()},
+		{SrcIPs: []string{allowed.ip.String()}, CapGrant: []tailcfg.CapGrant{{Dsts: []netip.Prefix{tsaddr.AllIPv4(), tsaddr.AllIPv6()},
 			CapMap: tailcfg.PeerCapMap{grants.DefaultCapName: {tailcfg.RawMessage(grant)}}}}},
 	}
 	if !control.AddRawMapResponse(key, mr) {

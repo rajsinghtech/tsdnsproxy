@@ -57,7 +57,9 @@ type UnmatchedReport struct {
 // never evicted. It is safe for concurrent use.
 type UnmatchedTracker struct {
 	limit int
-	now   func() time.Time
+	// noCallers keeps counts only.
+	noCallers bool
+	now       func() time.Time
 
 	mu       sync.Mutex
 	names    map[string]*unmatchedEntry
@@ -90,6 +92,15 @@ func NewUnmatchedTracker(limit int) *UnmatchedTracker {
 	}
 }
 
+// WithoutCallers stops the tracker from keeping who asked. Call it before
+// the tracker is shared.
+func (t *UnmatchedTracker) WithoutCallers() *UnmatchedTracker {
+	if t != nil {
+		t.noCallers = true
+	}
+	return t
+}
+
 // Record counts one unmatched query. name is lowercased and loses its
 // trailing dot. suffix is the bounded suffix of name.
 func (t *UnmatchedTracker) Record(name, suffix, qtype, rcode, ip, identity string) {
@@ -101,6 +112,9 @@ func (t *UnmatchedTracker) Record(name, suffix, qtype, rcode, ip, identity strin
 		name = "."
 	}
 	caller := UnmatchedCaller{IP: ip, Identity: identity}
+	if t.noCallers {
+		caller = UnmatchedCaller{}
+	}
 	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()

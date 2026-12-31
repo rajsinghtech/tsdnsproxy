@@ -20,6 +20,11 @@ const (
 	// MinQueryTimeout and MaxQueryTimeout clamp the derived per-query deadline.
 	MinQueryTimeout = time.Second
 	MaxQueryTimeout = 30 * time.Second
+	// DefaultUpstreamBudget caps the time one query spends on upstreams.
+	// It stays under the 10 seconds Tailscale's resolver waits.
+	DefaultUpstreamBudget = 8 * time.Second
+	// DefaultRateLimit bounds queries per second per client.
+	DefaultRateLimit = 500
 	// TCPConnectionLifetime bounds one client TCP connection.
 	TCPConnectionLifetime  = 30 * time.Second
 	TCPConnectionTimeout   = 10 * time.Second
@@ -32,7 +37,7 @@ const (
 	StartupMaxRetries     = 5
 	TailnetMaxRetries     = 30
 	TailnetRetryDelay     = time.Second
-	DefaultCacheExpiry    = 5 * time.Minute
+	DefaultCacheExpiry    = time.Minute
 	HealthShutdownTimeout = 5 * time.Second
 	// DefaultAnswerCacheSize is the number of DNS responses kept in memory.
 	DefaultAnswerCacheSize = 4096

@@ -14,10 +14,10 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.Hostname != "tsdnsproxy" || cfg.LogLevel != "info" || cfg.LogQueries {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.PeerCacheTTL != 5*time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
+	if cfg.PeerCacheTTL != time.Minute || cfg.MaxInflight != 100 || cfg.MaxUDPBytes != 1232 {
 		t.Fatalf("defaults %+v", cfg)
 	}
-	if cfg.HTTPAddr != ":8080" || cfg.RateLimit != 0 {
+	if cfg.HTTPAddr != "127.0.0.1:8080" || cfg.RateLimit != 500 {
 		t.Fatalf("%+v", cfg)
 	}
 	if cfg.AnswerCacheSize != 4096 || cfg.AnswerMinTTL != 5*time.Second || cfg.AnswerMaxTTL != time.Hour {

@@ -103,6 +103,7 @@ The grant's `dst` must be the proxy node. The proxy looks up who is asking and r
   {
     "src": ["autogroup:member"],
     "dst": ["tag:tsdnsproxy"],
+    "ip": ["udp:53", "tcp:53"],
     "app": {
       "rajsingh.info/cap/tsdnsproxy": [
         { "home.example.com": { "dns": ["tailnet://10.0.0.53"] } }
@@ -113,6 +114,7 @@ The grant's `dst` must be the proxy node. The proxy looks up who is asking and r
   {
     "src": ["alice@example.com"],
     "dst": ["tag:tsdnsproxy"],
+    "ip": ["udp:53", "tcp:53"],
     "app": {
       "rajsingh.info/cap/tsdnsproxy": [
         {
@@ -128,9 +130,9 @@ The grant's `dst` must be the proxy node. The proxy looks up who is asking and r
 ]
 ```
 
-A client with no matching rule is forwarded to the default upstreams (the host's resolvers, or `-override-dns`). Set `-unmatched=refuse` if you'd rather it get REFUSED.
+A client with no matching rule is forwarded to the default upstreams (the host's resolvers, or `-override-dns`). For private-only or allow-list setups, set `-unmatched=refuse` so it gets REFUSED.
 
-If a grant update has a bad rule, the proxy logs it and keeps serving the last good version of that rule. The rest of the update still applies. If the whole grant value is broken, the client keeps all of its last good rules. A typo in someone's policy change won't take DNS down. The next clean update replaces everything, so rules you delete on purpose go away. The last good copy is kept in memory, so after a restart a bad rule is just dropped.
+If a grant update has a bad rule, the proxy logs it and keeps serving the last good version of that rule. The rest of the update still applies, including rules you removed. If the whole grant value is broken, the client keeps all of its last good rules. A typo in a policy change won't take DNS down. The last good copy is kept in memory, so after a restart a bad rule is just dropped.
 
 [example-acl.json](example-acl.json) is a full policy file that uses the default capability name.
 
@@ -153,7 +155,7 @@ Every flag has an environment variable (`-cap-name` is `TSDNSPROXY_CAP_NAME`). T
 | `-cap-name` | Grant capability to read. Default `rajsingh.info/cap/tsdnsproxy`. |
 | `-rules-file` | Rules for every client, from a file. |
 | `-grants` | `false` ignores grants and uses only the rules file. |
-| `-unmatched` | `forward` (default) or `refuse` names that match no rule. |
+| `-unmatched` | `forward` (default) or `refuse` names that match no rule. Use `refuse` for private-only or allow-list setups. |
 | `-override-dns` | Default upstreams. Empty uses the nameservers in `/etc/resolv.conf`, dialed as `direct://`, and startup fails if there are none. |
 | `-ui-addr` | Status page on the tailnet. Default `:80`. |
 | `-ui-viewers`, `-ui-auditors` | Who can open the status page, and who can see other people's queries. |
@@ -176,7 +178,7 @@ Symptoms and fixes:
 - SERVFAIL: the proxy can't reach the upstream. Make sure a subnet router advertises a route to the resolver and the proxy has a grant to it.
 - A query is empty but AAAA works: expected for a 4via6 name.
 - `dig` works but the host is unreachable: DNS is fine, it's the route. Check the client accepts routes and has a grant to the 4via6 range.
-- A policy change takes a few minutes: grants are cached for 5 minutes per client.
+- A policy change takes a minute: grants are cached for 1 minute per client.
 
 More in [docs/troubleshooting.md](docs/troubleshooting.md).
 
@@ -220,13 +222,13 @@ flowchart TD
 
 ### PeerAPI access check
 
-Tailscale lets PeerAPI traffic past the packet filter, so a peer that can see the proxy node could ask `/dns-query` without a grant to port 53. `-peerapi-acl` checks whether the node's packet filter lets that peer reach UDP or TCP port 53 on the node's own address. Access to a custom tailnet port in `-listen-addrs`, or to a hosted Tailscale Service's address and port, counts too. The access may come from any ACL or grant.
+Tailscale lets PeerAPI traffic past the packet filter, so a peer that can see the proxy node could ask `/dns-query` without a grant to port 53. `-peerapi-acl` checks whether the node's packet filter lets that peer reach UDP or TCP port 53 on the node's own address. Access to a custom tailnet port in `-listen-addrs`, or to a hosted Tailscale Service's address and port, counts too. The access may come from any ACL or grant. A peer that holds a grant under `-cap-name` also passes, even when that grant lists no ports, unless `-grants=false`.
 
-- `log` (default): answer anyway, and log `peerapi acl denied` at most once a minute per peer, with `suppressed` counting the lines held back.
-- `enforce`: answer REFUSED and send nothing upstream.
+- `enforce` (default): answer REFUSED and send nothing upstream. Denials are logged as `peerapi acl denied` at most once a minute per peer, with `suppressed` counting the lines held back.
+- `log`: answer anyway and log the denial.
 - `off`: skip the check.
 
-Watch `tsdnsproxy_peerapi_acl_checks_total{result="denied"}` before moving to `enforce`.
+If legitimate clients are refused, give them a grant to port 53, or set `log` while you look at `tsdnsproxy_peerapi_acl_checks_total{result="denied"}`.
 
 ### Rule fields
 
@@ -242,7 +244,7 @@ Watch `tsdnsproxy_peerapi_acl_checks_total{result="denied"}` before moving to `e
 - `reason`: why an `nxdomain` rule blocks, sent as the extended DNS error text. See [Blocking names](#blocking-names).
 - `priority`: decides between rules that match a name equally well, such as two grants with the same key. Higher wins, default `0`.
 - `exact`: `true` limits the rule to its own name. Subdomains fall through to a less specific rule or to `-unmatched`. Against another rule on the same key it ranks like a rule without `exact`, so `priority` decides. Not for `static`, `service`, `ipnames`, or CIDR keys.
-- `strictfilter`: `true` drops addresses that `allowips` and `denyips` reject, instead of passing them through. Needs `allowips` or `denyips`. A 4via6 rule then answers only translated addresses. Other rules lose rejected A and AAAA records in every section, and all HTTPS and SVCB records. An emptied answer is NOERROR with no records. Not for `zone`, `static`, `service`, `ipnames`, `nxdomain`, or CIDR keys.
+- `strictfilter`: `true` drops addresses that `allowips` and `denyips` reject, instead of passing them through. Needs `allowips` or `denyips`. A 4via6 rule then answers only translated addresses inside its own `allowips`, even when a CIDR key covers others. Other rules lose rejected A and AAAA records in every section, and all HTTPS and SVCB records. An emptied answer is NOERROR with no records. Not for `zone`, `static`, `service`, `ipnames`, `nxdomain`, or CIDR keys.
 - `forwardtypes`: extra query types a `translateid` rule asks its upstream for, any of `SRV`, `TXT`, `MX`. Only records of that type come back, under the asked name, and address records are stripped. HTTPS, SVCB and every other type stay empty. Not for `zone` rules.
 - `static`, `zone`, `ipnames`, `nxdomain`, `service`: see below.
 
@@ -254,7 +256,7 @@ A CIDR key like `"10.1.0.0/16": { "translateid": 2 }` picks a different site for
 
 In a grant, a bad rule is logged and the other keys still apply. The client keeps the last good version of the bad rule if it had one. An unknown field is logged and ignored. In a rules file, any bad rule or unknown field rejects the whole file, and the previous file stays in use.
 
-By default a bad grant rule also keeps every other rule the same update removed. `-last-good-per-rule` keeps only the rules that failed, so removed rules go away. When a whole grant value can't be read, every missing rule is still kept.
+By default only the rules that failed are kept, so rules removed in the same update go away. When a whole grant value can't be read, every missing rule is kept. `-last-good-per-rule=false` keeps every missing rule after any failure.
 
 ### Validating rules
 
@@ -265,7 +267,7 @@ tsdnsproxy validate -cap-name example.com/cap/dns policy.hujson
 cat rules.json | tsdnsproxy validate -json -
 ```
 
-It reads a whole tailnet policy, an array of grants, an array of grant values, or one rules map, in JSON or HuJSON. It reports every rule the proxy would drop, and also unknown, miscased, duplicate and null fields. Exit status is 0 when valid, 1 for invalid rules, and 2 for bad usage or an unreadable file. `-json` prints `valid`, `rules`, and `errors` with `file`, `path`, `rule` and `error`. A policy that holds rules under another capability ending in `/tsdnsproxy` is reported, so a missing `-cap-name` doesn't pass silently. Run the same version you deploy.
+It reads a whole tailnet policy, an array of grants, an array of grant values, or one rules map, in JSON or HuJSON. It reports every rule the proxy would drop, and also unknown, miscased, duplicate and null fields. Exit status is 0 when valid, 1 for invalid rules, and 2 for bad usage or an unreadable file. `-json` prints `valid`, `rules`, and `errors` with `file`, `path`, `rule` and `error`. When a policy has no rules under the chosen capability but seems to have some under another, that is reported, so a missing `-cap-name` doesn't pass silently. Run the same version you deploy.
 
 ### Static records
 
@@ -296,7 +298,7 @@ For a zone with both public and private names, like `example.com` where only som
 {
   "example.com": {
     "dns": ["tailnet://10.0.0.53"],
-    "translateid": 7,
+    "translateid": 2,
     "allowips": ["10.0.0.0/8"],
     "zone": { "fallback": ["direct://192.0.2.53"], "timeout": "1s" }
   }
@@ -370,18 +372,18 @@ Answer NXDOMAIN for a name and everything under it, no upstream:
 - `nxdomain` can't be combined with any other field but `priority`, `reason`, and `exact`, or used on a CIDR or wildcard key.
 - `reason` is optional text, such as a policy summary or a help URL: up to 200 bytes of printable UTF-8, no leading or trailing space. Only `nxdomain` rules may set it.
 - A query with an EDNS OPT record (`dig +edns`, and most resolvers) gets an OPT back with an RFC 8914 Extended DNS Error: code 15 (Blocked), with `reason` or `Blocked by DNS policy` as the text. A query without OPT gets no OPT. The answer is never an address, so nothing is redirected or intercepted.
-- The status page lists every blocked key with its reason under Blocked domains.
+- The status page lists the blocked keys from the rules file and the proxy node's own grants, with their reasons, under Blocked domains.
 - An ACL grant with the same key replaces a rules-file `nxdomain` rule for the clients it covers, like any other rule. Run with `-grants=false` if the block must hold for everyone.
 
 ### Unmatched names
 
 By default a name with no rule goes to the default upstreams. `-unmatched=refuse` answers REFUSED instead and sends nothing upstream. A client with no grant, and no rules file entry for the name, gets REFUSED.
 
-Use it when clients should only resolve names you list. If you don't control the tailnet policy, also set `-grants=false`, since anyone who can edit the policy can add rules.
+Use `-unmatched=refuse` for private-only or allow-list setups, where clients should resolve only the names you list. Keep `forward` when grants cover only some users of a public domain, or when you override single names inside one with `static` or `service`, because every other name there would be refused. If others can edit the tailnet policy and you want only your own rules to apply, also set `-grants=false` and use a rules file.
 
 `-log-unmatched 1h` logs the top 100 unmatched names every hour as `unmatched name` lines, with counts since startup and no callers. Use it to see what relies on forwarding without granting auditor access.
 
-Even with `-unmatched=refuse`, some matched rules fall back to the default upstreams. `-refuse-default-upstream` stops that. It has no effect with `-unmatched=forward`.
+Even with `-unmatched=refuse`, some matched rules fall back to the default upstreams. `-refuse-default-upstream` (off by default) stops that. It has no effect with `-unmatched=forward`.
 
 - A `zone` rule without `fallback` returns its upstream's own NXDOMAIN or empty answer, or SERVFAIL when the upstream fails, so a stale answer can be served.
 - A `rewrite` or `translateid` rule without `dns` gets REFUSED.
@@ -394,7 +396,7 @@ Even with `-unmatched=refuse`, some matched rules fall back to the default upstr
 
 The proxy always accepts subnet routes. It turns them on before it joins the tailnet, so the first query to a resolver behind a subnet router works whether the upstream comes from `-override-dns`, the rules file, or an ACL grant. The nameservers read from `/etc/resolv.conf` are dialed as `direct://`, so a subnet route never captures the host's own resolvers.
 
-UDP first, then TCP if UDP fails or the answer is truncated. Each attempt is bounded by `-upstream-timeout` (default `2s`), and when every upstream fails the list is tried again `-upstream-retries` times (default `1`). A rule's own `timeout` and `retries` override them for that rule. The query deadline is the timeout times the number of passes times the number of upstreams, kept between 1 and 30 seconds. With the defaults and one upstream that's 4 seconds. A failed upstream backs off from 1 second up to 5 minutes, but it's still tried last, so a single upstream keeps getting asked.
+UDP first, then TCP if UDP fails or the answer is truncated. Each attempt is bounded by `-upstream-timeout` (default `2s`), and when every upstream fails the list is tried again `-upstream-retries` times (default `1`). A rule's own `timeout` and `retries` override them for that rule. The query deadline is the timeout times the number of passes times the number of upstreams, kept between 1 and 30 seconds and then capped by `-upstream-budget` (default `8s`). With the defaults and one upstream that's 4 seconds. A failed upstream backs off from 1 second up to 5 minutes, but it's still tried last, so a single upstream keeps getting asked.
 
 ### Answer cache
 
@@ -402,18 +404,18 @@ On by default, `-cache-size` entries (`0` turns it off). TTLs are clamped betwee
 
 When an answer expires and upstream is down, the old answer is served for up to `-serve-stale` (`1h`) with a 30 second TTL. If a refresh doesn't come back in 1.8s, the client gets the stale answer and the refresh keeps going in the background. Answers that are close to expiring are refreshed in the background.
 
-### Opt-in query handling
+### Query handling
 
-These flags are off by default. Each one changes one behavior, and with all of them off queries are handled as before. The startup log line `opt-in behavior` shows which are on.
+These protections are on by default. Set a boolean one to `false`, or `-upstream-budget=0`, to turn it off. The startup log line `query handling` shows their values.
 
 - `-failover-on-rcode`: when an upstream answers SERVFAIL or REFUSED, try the next one. The reply counts in `tsdnsproxy_upstream_errors_total` for that upstream. It doesn't put the upstream in backoff or clear an existing backoff, because one broken name is enough to cause it. If no upstream does better, the client gets the first error reply. An upstream that sent an error reply isn't asked again in the same query.
-- `-upstream-budget`: cap the total time one query spends on upstreams, across every upstream and retry. `50ms` to `30s`, `0` is off. It also caps rules with their own `timeout` and `retries`. An attempt cut short by the cap doesn't put its upstream in backoff.
+- `-upstream-budget`: cap the total time one query spends on upstreams, across every upstream and retry. Default `8s`, which stays under the 10 seconds Tailscale's resolver waits. `50ms` to `30s`, `0` is off. It also caps rules with their own `timeout` and `retries`, but a rule whose `timeout` is longer than the cap still gets one full attempt. An attempt cut short by the cap doesn't put its upstream in backoff.
 - `-translate-soa`: when a `translateid` rule gets A records from upstream and translation leaves the answer empty, add a synthetic SOA for the rule's domain with the shortest TTL among the upstream A and CNAME records. The empty answer can then be cached and served stale.
-- `-validate-replies`: send a random ID with each upstream attempt and accept a reply only when its question matches the one asked. A UDP reply that doesn't match is ignored until a matching one arrives or the attempt times out. An error reply may leave out the question if it has no answers. `translateid` rules, and A and AAAA queries under `zone` rules, use only the records reached through the CNAME chain from the name asked. A CNAME loop, or a chain longer than 16, fails that upstream answer.
-- `-require-whois`: when the whois lookup for a client at a tailnet address fails, answer SERVFAIL. Without it, that client gets the proxy node's own grants, or only the rules file when one is loaded. Clients outside the tailnet address ranges, and clients of a listener on the host network such as `0.0.0.0`, are handled as before, and so is every client with `-grants=false`.
-- `-detach-whois`: run a whois lookup shared by several queries on its own context with the usual 5 second timeout. A client that gives up doesn't fail the lookup for the others.
+- `-validate-replies`: send a random ID with each upstream attempt and accept a reply only when its question matches the one asked. A UDP reply that doesn't match is ignored until a matching one arrives or the attempt times out. An error or truncated reply may leave out the question if it has no answers. `translateid` rules, and A and AAAA queries under `zone` rules, use only the records reached through the CNAME chain from the name asked. A CNAME loop, or a chain longer than 16, fails that upstream answer.
+- `-require-whois`: when the whois lookup for a client at a tailnet address fails, answer SERVFAIL. With it off, that client gets the proxy node's own grants, or only the rules file when one is loaded. Clients outside the tailnet address ranges, and clients of a listener on the host network such as `0.0.0.0`, are handled as before, and so is every client with `-grants=false`.
 - `-normalize-queries`: build the query sent upstream from the question alone, with RD set and an EDNS record of the proxy's own. The DO and CD bits are kept because they are part of the cache key. Other header flags, EDNS options, and extra records from the client are dropped. The reply carries the client's RD bit, and has no EDNS record when the client sent none. A query with an opcode other than the standard one gets NOTIMP.
-- `-detach-cache-load`: run an answer cache load on its own context with the query's deadline. A client that disconnects during the load doesn't cause a SERVFAIL to be cached for everyone who shares that entry.
+
+Whois lookups and answer cache loads shared by several queries always run on their own context, so one client that gives up can't fail the others or get a SERVFAIL cached.
 
 ### Status page
 
@@ -437,7 +439,7 @@ Access:
 - `-ui-auditors`: same format. Empty means nobody. An auditor can always open the page.
 - `-ui-trusted-proxies`: tags or CIDRs of reverse proxies, like `tag:proxy` or `10.0.0.0/8`. Requests from them are read from the identity headers below. Headers from anyone else are ignored. A proxy in a CIDR reaches the page on `-http-addr`.
 - `-ui-proxy-headers`: which header names a trusted proxy sends. `tailscale` (the default) reads `Tailscale-User-Login`, `Tailscale-User-Name`, and `X-Tailscale-Groups`. `caddy` reads `X-Tailscale-Login`, `X-Tailscale-Name`, and `X-Tailscale-Groups`. Any other value stops startup.
-- `-ui-proxy-login-header`, `-ui-proxy-name-header`, `-ui-proxy-groups-header`: set one name and keep the rest of the preset. For example `-ui-proxy-headers caddy -ui-proxy-login-header X-Tailscale-User`.
+- `-ui-proxy-login-header`, `-ui-proxy-name-header`, `-ui-proxy-groups-header`: set one name and keep the rest of the preset. For example `-ui-proxy-headers caddy -ui-proxy-login-header X-Forwarded-User`.
 
 The login header is required. A trusted proxy request without it, or with it empty, is denied. Only the configured names are read, so the proxy must overwrite or strip any copy of those headers a client sends. Otherwise a client can pick its own login and groups.
 
@@ -447,7 +449,7 @@ A user behind a trusted proxy gets in only with a group the proxy forwards. The 
 
 `GET /api/blocked`, for anyone who can open the page, lists the same blocked keys: `domains`, each with `domain`, `reason` (empty when not set), `source`, `from`, and `priority`, and `default_reason`, the text used when a rule has no reason. Blocks from grants that only other devices hold show under Peers.
 
-`GET /api/unmatched`, for auditors only, lists the names that matched no rule since startup: the top 100 names and top 50 suffixes by query count. Each has `name` or `suffix`, `total`, `nxdomain`, `servfail`, `last_seen`, counts per `qtypes`, and up to 5 recent `callers` (IP and identity). Up to 256 names are tracked. Past that, the name with the fewest queries is dropped, and `evicted` counts the drops.
+`GET /api/unmatched`, for auditors only, lists the names that matched no rule since startup: the top 100 names and top 50 suffixes by query count. Each has `name` or `suffix`, `total`, `nxdomain`, `servfail`, `last_seen`, counts per `qtypes`, and up to 5 recent `callers` (IP and identity). With `-ui-history=0` no callers are kept. Up to 256 names are tracked. Past that, the name with the fewest queries is dropped, and `evicted` counts the drops.
 
 `/healthz` returns 200 without a login, for proxy health checks.
 
@@ -463,7 +465,7 @@ In the policy, define the Service with endpoint `tcp:53`, let the proxy's tag ho
 kubectl apply -k k8s/
 ```
 
-`k8s/deployment.yaml` is one pod. `k8s/service-ha.yaml` is two pods behind a Tailscale Service. Use one, not both. Put your auth key in the `tsdnsproxy-auth` Secret first. Node state goes in a Secret through `-state kube:<name>`.
+`k8s/deployment.yaml` is one pod. `k8s/service-ha.yaml` is two pods behind a Tailscale Service. Use one, not both. Put your auth key in the `tsdnsproxy-auth` Secret first. `k8s/deployment.yaml` hosts `svc:dns`, so define that Service or drop it from `TSDNSPROXY_LISTEN_ADDRS`. Node state goes in a Secret through `-state kube:<name>`.
 
 ### Workload identity
 
@@ -471,7 +473,7 @@ Instead of an auth key, set `-client-id` and one token source: `-id-token-file`,
 
 ### HTTP endpoints
 
-On `-http-addr` (default `:8080`), no auth:
+On `-http-addr`, no auth. The default is `127.0.0.1:8080`, and the container image sets `:8080` so probes can reach it. Use `-http-addr :8080` to expose it from a binary install, for example for remote scraping or a trusted UI proxy on another host.
 
 - `/health`: 200 while running, including startup. 503 while stopping or after the DNS server fails. The JSON has `status`, `ready`, `listeners` (a count), `timestamp`, and `tailscale` (`connected`, `hostname`). `cap` has `name`, `checked` (false until the first check), and `granted` (whether a grant for the cap reaches the node). `rules` has `grant` and `file` counts, plus `file_error`, or `grant_error` and `grant_error_peers`, while last good rules are in use.
 - `/ready`: 200 once a listener is up and the node is `Running`.
@@ -530,7 +532,7 @@ The tailnet metrics are read from the node at most every 10 seconds. They're mis
 
 Logs are JSON on stderr. A query line is `debug` normally, `info` with `-log-queries`, and `warn` for SERVFAIL. A SERVFAIL line always includes `zone` (the matched rule), `action`, `backend`, `cache`, `upstream`, and when known `failed_upstreams` and `err`. With `-log-queries` or `-log-level debug` the line includes the client's node, user, tags, matched rule, action, upstream, and cache result. That includes user logins, so it's off by default.
 
-REFUSED queries are logged at `info` once per name per `-refusal-log-interval` (default `1m`), with `suppressed` counting that name's refusals since its previous line. `-refusal-log-interval=0` logs every refusal at `warn`. With `-log-queries` or `-log-level debug` every refusal is logged.
+REFUSED queries are logged at `info` once per name per `-refusal-log-interval` (default `1m`), with `suppressed` counting that name's refusals since its previous line. Past 4096 names, new names share one slot and the count can include other names. At `-log-level warn` these lines are hidden. `-refusal-log-interval=0` logs every refusal at `warn`. With `-log-queries` or `-log-level debug` every refusal is logged.
 
 Tailscale's backend logs go to `debug`, except a few lines a minute marked `[unexpected]`.
 
@@ -558,7 +560,7 @@ Shown in `-help`:
 | `-upstream-timeout` | `TSDNSPROXY_UPSTREAM_TIMEOUT` | `2s` |
 | `-upstream-retries` | `TSDNSPROXY_UPSTREAM_RETRIES` | `1` |
 | `-cache-size` | `TSDNSPROXY_CACHE_SIZE` | `4096` |
-| `-http-addr` | `TSDNSPROXY_HTTP_ADDR` | `:8080` |
+| `-http-addr` | `TSDNSPROXY_HTTP_ADDR` | `127.0.0.1:8080` (`:8080` in the container image) |
 | `-ui-addr` | `TSDNSPROXY_UI_ADDR` | `:80` |
 | `-ui-viewers` | `TSDNSPROXY_UI_VIEWERS` | empty |
 | `-ui-auditors` | `TSDNSPROXY_UI_AUDITORS` | empty |
@@ -569,11 +571,11 @@ Shown in `-help`:
 
 `-state kube:<secret>` keeps node state in a Kubernetes Secret, and `arn:` uses AWS SSM. `$(VAR)` in `-hostname` and `-state` expands from the environment.
 
-`-listen-addrs` takes `tailscale`, `0.0.0.0`, `127.0.0.1`, `[::]`, `host:port`, and `svc:<name>` entries. No port means 53.
+`-listen-addrs` takes `tailscale`, `0.0.0.0`, `127.0.0.1`, `[::]`, `host:port`, and `svc:<name>` entries. No port means 53. `0.0.0.0` and `[::]` listen on the host network, where clients have no tailnet identity, so use them only on a network you trust.
 
 Setting a flag or environment variable that was removed in 1.2.1 stops startup. The error names the replacement. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
-An unknown `TSDNSPROXY_` variable logs a warning at startup. `-unknown-env=reject` stops startup instead. Variables Kubernetes injects for Services named `tsdnsproxy*` are ignored. `tsdnsproxy check-config [flags]` runs the same checks as startup, rejects unknown variables, reads `-rules-file`, and exits without starting.
+An unknown `TSDNSPROXY_` variable stops startup. `-unknown-env=warn` logs a warning instead. Variables Kubernetes injects for Services named `tsdnsproxy*` are ignored. `tsdnsproxy check-config [flags]` runs the same checks as startup, rejects unknown variables, reads `-rules-file`, and exits without starting. It needs the same credentials setting as startup; any placeholder value for `TS_AUTHKEY` works.
 
 Images are `ghcr.io/rajsinghtech/tsdnsproxy:<version>` with no leading `v`. Each release also moves `latest`.
 
@@ -589,11 +591,11 @@ Shown only in `-help-all`:
 | `-spiffe-agent-ca` | `TSDNSPROXY_SPIFFE_AGENT_CA` | `/etc/agent-ca/ca.crt` |
 | `-spiffe-agent-token` | `TSDNSPROXY_SPIFFE_AGENT_TOKEN` | `/var/run/secrets/tokens/agent-token` |
 | `-control-url` | `TS_CONTROLURL` | empty |
-| `-peer-cache-ttl` | `TSDNSPROXY_PEER_CACHE_TTL` | `5m` |
+| `-peer-cache-ttl` | `TSDNSPROXY_PEER_CACHE_TTL` | `1m` |
 | `-max-inflight` | `TSDNSPROXY_MAX_INFLIGHT` | `100` |
 | `-max-udp-bytes` | `TSDNSPROXY_MAX_UDP_BYTES` | `1232` |
-| `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `0` (off) |
-| `-rate-burst` | `TSDNSPROXY_RATE_BURST` | `50` |
+| `-rate-limit` | `TSDNSPROXY_RATE_LIMIT` | `500` (queries per second per client, `0` is off) |
+| `-rate-burst` | `TSDNSPROXY_RATE_BURST` | twice `-rate-limit`, at least `50` |
 | `-serve-stale` | `TSDNSPROXY_SERVE_STALE` | `1h` |
 | `-cache-min-ttl` | `TSDNSPROXY_CACHE_MIN_TTL` | `5s` |
 | `-cache-max-ttl` | `TSDNSPROXY_CACHE_MAX_TTL` | `1h` |
@@ -602,20 +604,18 @@ Shown only in `-help-all`:
 | `-ui-proxy-name-header` | `TSDNSPROXY_UI_PROXY_NAME_HEADER` | empty, which uses `-ui-proxy-headers` |
 | `-ui-proxy-groups-header` | `TSDNSPROXY_UI_PROXY_GROUPS_HEADER` | empty, which uses `-ui-proxy-headers` |
 | `-metrics-rule-limit` | `TSDNSPROXY_METRICS_RULE_LIMIT` | `100` |
-| `-upstream-budget` | `TSDNSPROXY_UPSTREAM_BUDGET` | `0` (off) |
-| `-failover-on-rcode` | `TSDNSPROXY_FAILOVER_ON_RCODE` | `false` |
-| `-translate-soa` | `TSDNSPROXY_TRANSLATE_SOA` | `false` |
-| `-validate-replies` | `TSDNSPROXY_VALIDATE_REPLIES` | `false` |
-| `-require-whois` | `TSDNSPROXY_REQUIRE_WHOIS` | `false` |
-| `-detach-whois` | `TSDNSPROXY_DETACH_WHOIS` | `false` |
-| `-normalize-queries` | `TSDNSPROXY_NORMALIZE_QUERIES` | `false` |
-| `-detach-cache-load` | `TSDNSPROXY_DETACH_CACHE_LOAD` | `false` |
+| `-upstream-budget` | `TSDNSPROXY_UPSTREAM_BUDGET` | `8s` (`0` is off) |
+| `-failover-on-rcode` | `TSDNSPROXY_FAILOVER_ON_RCODE` | `true` |
+| `-translate-soa` | `TSDNSPROXY_TRANSLATE_SOA` | `true` |
+| `-validate-replies` | `TSDNSPROXY_VALIDATE_REPLIES` | `true` |
+| `-require-whois` | `TSDNSPROXY_REQUIRE_WHOIS` | `true` |
+| `-normalize-queries` | `TSDNSPROXY_NORMALIZE_QUERIES` | `true` |
 | `-refusal-log-interval` | `TSDNSPROXY_REFUSAL_LOG_INTERVAL` | `1m` |
 | `-log-unmatched` | `TSDNSPROXY_LOG_UNMATCHED` | `0` (off) |
-| `-unknown-env` | `TSDNSPROXY_UNKNOWN_ENV` | `warn` |
+| `-unknown-env` | `TSDNSPROXY_UNKNOWN_ENV` | `reject` |
 | `-refuse-default-upstream` | `TSDNSPROXY_REFUSE_DEFAULT_UPSTREAM` | `false` |
-| `-last-good-per-rule` | `TSDNSPROXY_LAST_GOOD_PER_RULE` | `false` |
-| `-peerapi-acl` | `TSDNSPROXY_PEERAPI_ACL` | `log` |
+| `-last-good-per-rule` | `TSDNSPROXY_LAST_GOOD_PER_RULE` | `true` |
+| `-peerapi-acl` | `TSDNSPROXY_PEERAPI_ACL` | `enforce` |
 
 ## Development
 

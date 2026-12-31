@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -321,7 +322,10 @@ func NewWhoisCache(ttl time.Duration) *WhoisCache {
 // because a new peer can be missing from the netmap for a moment.
 func NewWhoisCacheWithNegative(ttl, negTTL time.Duration) *WhoisCache {
 	c := NewWhoisCache(ttl)
-	c.SetNegative(negTTL, func(key string, _ error) bool {
+	c.SetNegative(negTTL, func(key string, err error) bool {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
 		return !IsTailnetAddr(key)
 	})
 	return c
