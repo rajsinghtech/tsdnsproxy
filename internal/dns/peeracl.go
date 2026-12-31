@@ -9,6 +9,7 @@ import (
 
 	"github.com/rajsinghtech/tsdnsproxy/internal/config"
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
+	"github.com/rajsinghtech/tsdnsproxy/internal/metrics"
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/tailcfg"
@@ -144,20 +145,23 @@ func (s *Server) peerACLRefuses(h ipnlocal.PeerAPIHandler) bool {
 }
 
 // refusePeerQuery answers REFUSED to a query the PeerAPI ACL denied.
-func (s *Server) refusePeerQuery(pc *replyConn, query []byte) {
+func (s *Server) refusePeerQuery(pc *replyConn, addr net.Addr, query []byte) {
 	start := time.Now()
 	var msg dnsmessage.Message
 	if err := msg.Unpack(query); err != nil || msg.Response {
 		return
 	}
-	qtype := ""
+	qname, qtype := "", ""
 	if len(msg.Questions) > 0 {
-		qtype = msg.Questions[0].Type.String()
+		qname, qtype = msg.Questions[0].Name.String(), msg.Questions[0].Type.String()
 	}
 	raw, err := refusedResponse(&msg)
 	if err != nil {
 		return
 	}
 	pc.reply = raw
-	s.Metrics.Query("peerapi", qtype, "REFUSED", time.Since(start))
+	s.Metrics.RuleQuery(metrics.RuleDefault, "refuse", "REFUSED")
+	explain := func() queryFacts { return queryFacts{action: "refuse", source: "peerapi-acl", cache: "off"} }
+	s.recordQuery(metrics.ProtoPeerAPI, addr.String(), qname, qtype, "REFUSED", time.Since(start), nil, explain)
+	s.emitQuery(start, metrics.ProtoPeerAPI, qname, qtype, "REFUSED", sourceAddr(addr).String(), explain)
 }

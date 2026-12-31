@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rajsinghtech/tsdnsproxy/internal/constants"
+	"github.com/rajsinghtech/tsdnsproxy/internal/metrics"
 	"tailscale.com/ipn/ipnlocal"
 
 	_ "unsafe" // for go:linkname
@@ -83,7 +84,7 @@ func (s *Server) ServePeerDNS(h ipnlocal.PeerAPIHandler, w http.ResponseWriter, 
 		http.Error(w, "missing peer address", http.StatusBadRequest)
 		return
 	}
-	if !s.acquire() {
+	if !s.acquire(metrics.ProtoPeerAPI) {
 		if s.Logf != nil {
 			s.Logf("dropping peerapi query from %s: worker pool full", addr)
 		}
@@ -94,7 +95,7 @@ func (s *Server) ServePeerDNS(h ipnlocal.PeerAPIHandler, w http.ResponseWriter, 
 
 	pc := &replyConn{}
 	if s.peerACLRefuses(h) {
-		s.refusePeerQuery(pc, query)
+		s.refusePeerQuery(pc, addr, query)
 	} else {
 		s.handleQuery(r.Context(), pc, addr, query, "peerapi")
 	}
@@ -105,8 +106,11 @@ func (s *Server) ServePeerDNS(h ipnlocal.PeerAPIHandler, w http.ResponseWriter, 
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.Header().Set("Content-Length", strconv.Itoa(len(pc.reply)))
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(pc.reply); err != nil && s.Logf != nil {
-		s.Logf("peerapi write to %s: %v", addr, err)
+	if _, err := w.Write(pc.reply); err != nil {
+		s.Metrics.Dropped(metrics.ProtoPeerAPI, metrics.DropWriteError)
+		if s.Logf != nil {
+			s.Logf("peerapi write to %s: %v", addr, err)
+		}
 	}
 }
 

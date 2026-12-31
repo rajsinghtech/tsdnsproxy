@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -82,8 +83,15 @@ func (m *Manager) SetOptions(o Options) {
 }
 
 // Recorder receives upstream failure counts. It may be nil.
+// dialMode is tailnet or direct, and reason is an ErrorReason value.
 type Recorder interface {
-	UpstreamError(upstream string)
+	UpstreamError(upstream, dialMode, reason string)
+}
+
+// RequestRecorder is an optional extension of Recorder that receives every
+// upstream attempt. resp is the reply when err is nil.
+type RequestRecorder interface {
+	UpstreamRequest(upstream, dialMode string, resp []byte, err error, d time.Duration)
 }
 
 // NewManager creates a new backend manager.
@@ -244,15 +252,19 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 				cutAt = capAt
 			}
 			attemptCtx, cancel := context.WithTimeout(ctx, p.Timeout)
+			start := time.Now()
 			resp, err := m.attempt(attemptCtx, backend, query)
 			cancel()
+			if rr, ok := m.recorder.(RequestRecorder); ok {
+				rr.UpstreamRequest(name, backendDialMode(backend), resp, err, time.Since(start))
+			}
 			cutShort := !cutAt.IsZero() && (ctx.Err() != nil || !time.Now().Before(cutAt))
 			if err == nil && m.opts.RCodeFailover && failoverRCode(resp) {
 				// The backend is reachable and may fail only for this
 				// name, so its backoff state is left as it is.
 				m.logf("[v] backend %s answered rcode %d, trying the next backend", name, resp[3]&0x0f)
 				if m.recorder != nil {
-					m.recorder.UpstreamError(name)
+					m.recorder.UpstreamError(name, backendDialMode(backend), rcodeReason(resp))
 				}
 				if replied == nil {
 					replied = make(map[string]bool, len(order))
@@ -268,9 +280,10 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 				return resp, nil
 			}
 			m.logf("[v] backend %s failed: %v", name, err)
+			noteFailure(ctx, name)
 			lastErr = err
 			if m.recorder != nil {
-				m.recorder.UpstreamError(name)
+				m.recorder.UpstreamError(name, backendDialMode(backend), ErrorReason(err))
 			}
 			if cutShort {
 				continue
@@ -311,7 +324,7 @@ func (m *Manager) attempt(ctx context.Context, backend Backend, query []byte) ([
 		return nil, err
 	}
 	if !validDNSResponse(sent, resp) || !QuestionMatches(sent, resp) {
-		return nil, fmt.Errorf("response from %s does not match the query", backend)
+		return nil, fmt.Errorf("%w: response from %s does not match the query", ErrBadResponse, backend)
 	}
 	resp = append([]byte(nil), resp...)
 	copy(resp[:2], query[:2])
@@ -328,6 +341,13 @@ func failoverRCode(resp []byte) bool {
 		return true
 	}
 	return false
+}
+
+func rcodeReason(resp []byte) string {
+	if dnsmessage.RCode(resp[3]&0x0f) == dnsmessage.RCodeRefused {
+		return ReasonRefused
+	}
+	return ReasonServfail
 }
 
 // RandomID returns an unpredictable DNS message ID.
@@ -480,6 +500,35 @@ func (m *Manager) markUnhealthy(backend string) {
 	health.unhealthyUntil = time.Now().Add(time.Duration(backoffSeconds) * time.Second)
 }
 
+// BackoffState maps each default upstream and each upstream that failed
+// recently to whether it is in backoff now.
+func (m *Manager) BackoffState() map[string]bool {
+	if m == nil {
+		return nil
+	}
+	now := time.Now()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]bool, len(m.defaultBackends)+len(m.unhealthy))
+	for _, b := range m.defaultBackends {
+		out[b.String()] = false
+	}
+	for name, h := range m.unhealthy {
+		out[name] = now.Before(h.unhealthyUntil)
+	}
+	return out
+}
+
+// backendDialMode is the dial mode of b, or direct when b does not say.
+func backendDialMode(b Backend) string {
+	if dm, ok := b.(interface{ DialMode() string }); ok {
+		if mode := dm.DialMode(); mode != "" {
+			return mode
+		}
+	}
+	return string(DialDirect)
+}
+
 // markHealthy resets the failure count for a backend
 func (m *Manager) markHealthy(backend string) {
 	m.mu.Lock()
@@ -605,7 +654,7 @@ func (b *UDPBackend) Query(ctx context.Context, query []byte) ([]byte, error) {
 			return resp, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("udp: %w", err)
+			return nil, errors.Join(fmt.Errorf("udp: %w", err), fmt.Errorf("tcp: %w", tcpErr))
 		}
 		return nil, tcpErr
 	}
@@ -666,14 +715,14 @@ func (b *UDPBackend) queryTCP(ctx context.Context, d DNSDialer, query []byte) ([
 	}
 	respLen := int(lenBuf[0])<<8 | int(lenBuf[1])
 	if respLen < 12 || respLen > 65535 {
-		return nil, fmt.Errorf("tcp response length %d", respLen)
+		return nil, fmt.Errorf("%w: tcp response length %d", ErrBadResponse, respLen)
 	}
 	resp := make([]byte, respLen)
 	if _, err := readFull(conn, resp); err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if !b.accepts(query, resp) {
-		return nil, fmt.Errorf("tcp response from %s does not match the query", b.server)
+		return nil, fmt.Errorf("%w: tcp response from %s does not match the query", ErrBadResponse, b.server)
 	}
 	return resp, nil
 }
@@ -716,12 +765,12 @@ func (b *UDPBackend) queryUDP(ctx context.Context, d DNSDialer, query []byte) ([
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if n < 12 {
-		return nil, fmt.Errorf("udp response is %d bytes", n)
+		return nil, fmt.Errorf("%w: udp response is %d bytes", ErrBadResponse, n)
 	}
 	out := make([]byte, n)
 	copy(out, buf[:n])
 	if !validDNSResponse(query, out) {
-		return nil, fmt.Errorf("udp response from %s does not match the query", b.server)
+		return nil, fmt.Errorf("%w: udp response from %s does not match the query", ErrBadResponse, b.server)
 	}
 	return out, nil
 }
@@ -738,7 +787,7 @@ func dialContext(ctx context.Context, d DNSDialer, network, address string) (net
 		d = netDialer{}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("dial %s %s: %w", network, address, err)
+		return nil, &DialError{Network: network, Address: address, Err: err}
 	}
 	type result struct {
 		conn net.Conn
@@ -757,13 +806,13 @@ func dialContext(ctx context.Context, d DNSDialer, network, address string) (net
 				_ = res.conn.Close()
 			}
 		}()
-		return nil, fmt.Errorf("dial %s %s: %w", network, address, ctx.Err())
+		return nil, &DialError{Network: network, Address: address, Err: ctx.Err()}
 	case res := <-ch:
 		if res.err != nil {
-			return nil, fmt.Errorf("dial %s %s: %w", network, address, res.err)
+			return nil, &DialError{Network: network, Address: address, Err: res.err}
 		}
 		if res.conn == nil {
-			return nil, fmt.Errorf("dial %s %s: nil connection", network, address)
+			return nil, &DialError{Network: network, Address: address, Err: errNilConn}
 		}
 		return res.conn, nil
 	}

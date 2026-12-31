@@ -86,7 +86,7 @@ func (s *Server) serviceCacheLimit(query *dnsmessage.Message, cfgs []grants.Gran
 	if s == nil || s.GrantParser == nil || len(query.Questions) == 0 {
 		return 0
 	}
-	_, grant, ok := s.GrantParser.FindBestMatch(query.Questions[0].Name.String(), cfgs)
+	_, grant, ok := s.findRule(query.Questions[0].Name.String(), cfgs)
 	if !ok || grant.Service == "" {
 		return 0
 	}

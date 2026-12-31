@@ -53,7 +53,9 @@ type Server struct {
 	Peers   func() []Peer
 	Lookup  LookupFunc
 	History *Ring
-	WhoIs   WhoIs
+	// Unmatched counts names that matched no rule. It may be nil.
+	Unmatched *UnmatchedTracker
+	WhoIs     WhoIs
 	// Viewers may open the site, and Auditors may also see peers, queries,
 	// access, and Lookup for any peer. An entry containing "/" is a
 	// capability and anything else is a group. A direct viewer passes with a
@@ -88,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/queries", s.queries)
 	mux.HandleFunc("GET /api/peers", s.peers)
 	mux.HandleFunc("GET /api/lookup", s.lookup)
+	mux.HandleFunc("GET /api/unmatched", s.unmatched)
 	mux.HandleFunc("GET /api/blocked", s.blocked)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w)
@@ -190,6 +193,25 @@ func (s *Server) queries(w http.ResponseWriter, r *http.Request) {
 		"enabled": s.History != nil && s.History.Size() > 0,
 		"queries": list,
 		"viewer":  viewer,
+	})
+}
+
+// unmatched lists the names and suffixes that matched no rule, with their
+// recent callers, so it needs the audit rule like the query log.
+func (s *Server) unmatched(w http.ResponseWriter, r *http.Request) {
+	viewer, ok := s.allow(w, r, true)
+	if !ok {
+		return
+	}
+	report := s.Unmatched.Report()
+	writeJSON(w, map[string]any{
+		"enabled":  s.Unmatched != nil,
+		"names":    report.Names,
+		"suffixes": report.Suffixes,
+		"tracked":  report.Tracked,
+		"limit":    report.Limit,
+		"evicted":  report.Evicted,
+		"viewer":   viewer,
 	})
 }
 

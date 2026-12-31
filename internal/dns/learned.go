@@ -30,16 +30,71 @@ type seenPeer struct {
 	caps      []string
 	origin    string
 	rulesOnly bool
+	// whois is the lookup this entry was last built from.
+	whois *apitype.WhoIsResponse
 }
 
 type peerBook struct {
 	mu    sync.Mutex
 	peers map[string]*seenPeer
 	order []string
+	// byKey maps each id, ip and address to the newest peer holding it.
+	byKey map[string]*seenPeer
+	// byHost maps a query source to the peer last noted for it.
+	byHost map[string]*seenPeer
 }
 
 func newPeerBook() *peerBook {
-	return &peerBook{peers: map[string]*seenPeer{}}
+	return &peerBook{peers: map[string]*seenPeer{}, byKey: map[string]*seenPeer{}, byHost: map[string]*seenPeer{}}
+}
+
+func (b *peerBook) indexLocked(p *seenPeer) {
+	for _, k := range append([]string{p.id, p.ip}, p.addrs...) {
+		if k != "" {
+			b.byKey[k] = p
+		}
+	}
+}
+
+// refresh updates a known peer whose whois result and rules are unchanged,
+// skipping the work of rebuilding the same entry.
+func (b *peerBook) refresh(host string, whois *apitype.WhoIsResponse, acl []grants.GrantConfig, origin string, rulesOnly bool) bool {
+	if whois == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.byHost[host]
+	if p == nil || p.whois != whois || p.origin != origin || p.rulesOnly != rulesOnly || !sameSlice(p.acl, acl) {
+		return false
+	}
+	p.seen = time.Now()
+	return true
+}
+
+func sameSlice(a, b []grants.GrantConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
+}
+
+// find returns a copy of the peer with this id or address.
+func (b *peerBook) find(key string) *seenPeer {
+	if b == nil || key == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.byKey[key]
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.tags = append([]string(nil), p.tags...)
+	cp.addrs = append([]string(nil), p.addrs...)
+	cp.caps = append([]string(nil), p.caps...)
+	return &cp
 }
 
 func (b *peerBook) put(p *seenPeer) {
@@ -52,8 +107,11 @@ func (b *peerBook) put(p *seenPeer) {
 		for _, addr := range p.addrs {
 			if addr != "" && !contains(prev.addrs, addr) {
 				prev.addrs = append(prev.addrs, addr)
+				b.byKey[addr] = prev
 			}
 		}
+		prev.whois = p.whois
+		b.noteHostLocked(p.ip, prev)
 		prev.seen = p.seen
 		if p.node != "" {
 			prev.node = p.node
@@ -79,11 +137,31 @@ func (b *peerBook) put(p *seenPeer) {
 	}
 	b.peers[p.id] = p
 	b.order = append(b.order, p.id)
+	b.indexLocked(p)
+	b.noteHostLocked(p.ip, p)
 	for len(b.order) > learnedPeerLimit {
 		drop := b.order[0]
 		b.order = b.order[1:]
+		old := b.peers[drop]
 		delete(b.peers, drop)
+		for _, k := range append([]string{old.id, old.ip}, old.addrs...) {
+			if b.byKey[k] == old {
+				delete(b.byKey, k)
+			}
+		}
+		for host, held := range b.byHost {
+			if held == old {
+				delete(b.byHost, host)
+			}
+		}
 	}
+}
+
+func (b *peerBook) noteHostLocked(host string, p *seenPeer) {
+	if len(b.byHost) >= 4*learnedPeerLimit {
+		clear(b.byHost)
+	}
+	b.byHost[host] = p
 }
 
 func (b *peerBook) list() []*seenPeer {
@@ -122,6 +200,9 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 	if s == nil {
 		return
 	}
+	if s.peers().refresh(host, whois, acl, origin, rulesOnly) {
+		return
+	}
 	p := &seenPeer{
 		id:        host,
 		ip:        host,
@@ -129,6 +210,7 @@ func (s *Server) notePeer(host string, whois *apitype.WhoIsResponse, acl []grant
 		acl:       acl,
 		origin:    origin,
 		rulesOnly: rulesOnly,
+		whois:     whois,
 	}
 	if whois != nil {
 		if whois.Node != nil {
@@ -381,4 +463,46 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// ruleSource is the source displayRules gives the rule for key, or fallback
+// when displayRules has no such rule.
+func ruleSource(file grants.GrantConfig, acl []grants.GrantConfig, origin string, rulesOnly bool, key, fallback string) string {
+	in := func(cfg grants.GrantConfig) bool {
+		if _, ok := cfg[key]; ok {
+			return true
+		}
+		for domain := range cfg {
+			if grants.NormalizeDomain(domain) == key {
+				return true
+			}
+		}
+		return false
+	}
+	inACL := func() bool {
+		for _, cfg := range acl {
+			if in(cfg) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case origin == "default":
+		if inACL() {
+			return "default"
+		}
+	case rulesOnly || origin == "rules":
+		if in(file) {
+			return "rules"
+		}
+	default:
+		if inACL() {
+			return "grant"
+		}
+		if in(file) {
+			return "rules"
+		}
+	}
+	return fallback
 }

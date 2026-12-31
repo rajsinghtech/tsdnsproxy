@@ -170,12 +170,28 @@ func (c *answerCache) noteStale() {
 	c.metrics.CacheStale()
 }
 
-func (c *answerCache) noteHit() {
+func (c *answerCache) noteHit(kind string) {
 	if c == nil {
 		return
 	}
 	c.hits.Add(1)
-	c.metrics.CacheHit()
+	c.metrics.CacheHit(kind)
+}
+
+// hitKind classifies a cached answer: servfail for a stored failure,
+// negative for NXDOMAIN or an answer with no records, otherwise positive.
+func hitKind(e *answerEntry) string {
+	if e.failed {
+		return metrics.CacheHitServfail
+	}
+	if len(e.raw) >= 12 {
+		rcode := e.raw[3] & 0x0f
+		ancount := uint16(e.raw[6])<<8 | uint16(e.raw[7])
+		if rcode == 3 || (rcode == 0 && ancount == 0) {
+			return metrics.CacheHitNegative
+		}
+	}
+	return metrics.CacheHitPositive
 }
 
 func (c *answerCache) noteMiss() {
@@ -217,7 +233,7 @@ func (c *answerCache) resolve(ctx context.Context, q *dnsmessage.Message, key an
 	c.mu.Lock()
 	if e, ok := c.items[key]; ok && now.Before(e.expires) {
 		c.order.MoveToFront(e.elem)
-		raw, stored := e.raw, e.stored
+		raw, stored, kind := e.raw, e.stored, hitKind(e)
 		var pf *answerFlight
 		if !e.failed && c.flights[key] == nil && (e.expires.Sub(now))*10 < e.expires.Sub(e.stored) {
 			pf = c.startFlightLocked(key)
@@ -226,7 +242,7 @@ func (c *answerCache) resolve(ctx context.Context, q *dnsmessage.Message, key an
 		if pf != nil {
 			go c.refresh(ctx, key, pf, load)
 		}
-		c.noteHit()
+		c.noteHit(kind)
 		out, err := present(raw, q, now.Sub(stored))
 		return out, cacheHit, err
 	}
@@ -480,7 +496,11 @@ func (c *answerCache) insert(key answerKey, raw []byte, ttl time.Duration) time.
 }
 
 func newAnswerKey(q *dnsmessage.Message, cfgs []grants.GrantConfig, src netip.Addr) answerKey {
-	key := answerKey{policy: policyHash(cfgs)}
+	return answerKeyFor(q, policyHash(cfgs), policyBindsSource(cfgs), src)
+}
+
+func answerKeyFor(q *dnsmessage.Message, policy [32]byte, bindsSource bool, src netip.Addr) answerKey {
+	key := answerKey{policy: policy}
 	if q == nil || len(q.Questions) == 0 {
 		return key
 	}
@@ -491,7 +511,7 @@ func newAnswerKey(q *dnsmessage.Message, cfgs []grants.GrantConfig, src netip.Ad
 	key.do = queryDO(q)
 	key.cd = q.CheckingDisabled
 	key.edns = hasOPT(q)
-	if policyBindsSource(cfgs) && src.IsValid() {
+	if bindsSource && src.IsValid() {
 		key.src = src.String()
 	}
 	return key

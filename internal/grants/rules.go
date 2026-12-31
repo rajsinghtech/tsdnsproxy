@@ -110,6 +110,20 @@ func (r *RulesFile) Current() (GrantConfig, bool) {
 	return cloneGrantConfig(r.rules), true
 }
 
+// Snapshot returns the last valid rules without copying them, and a value
+// that changes with each load. The caller must not modify the rules.
+func (r *RulesFile) Snapshot() (GrantConfig, [32]byte, bool) {
+	if r == nil {
+		return nil, [32]byte{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.loaded {
+		return nil, [32]byte{}, false
+	}
+	return r.rules, r.sum, true
+}
+
 // cloneGrantConfig copies the map and its slices so a caller cannot
 // mutate the rules that are being served.
 func cloneGrantConfig(in GrantConfig) GrantConfig {
