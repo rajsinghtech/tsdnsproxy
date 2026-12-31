@@ -251,7 +251,7 @@ func matchScore(query, key string, grant DNSGrant) (int, bool) {
 		}
 		return 0, false
 	}
-	if query == key || strings.HasSuffix(query, "."+key) {
+	if query == key || (!grant.Exact && strings.HasSuffix(query, "."+key)) {
 		return labelCount(key)*10 + rankSuffix, true
 	}
 	return 0, false

@@ -33,6 +33,7 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
 td { font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
 .mono { font-family: var(--mono); font-size: 13px; }
 .empty { padding: 18px; color: var(--muted); }
 form.lookup { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; align-items: center; }

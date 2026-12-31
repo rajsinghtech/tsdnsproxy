@@ -56,6 +56,9 @@ func (s *Server) handleService(ctx context.Context, query *dnsmessage.Message, d
 	}
 	target := s.resolveService(grant)
 	if target.from == serviceFromUpstream {
+		if s.noDefaultUpstream() {
+			return nil, fmt.Errorf("service %s: %s has no address and %w", domain, grant.Service, errNoDefaultUpstream)
+		}
 		s.Logf("[v] service %s: %s has no address, forwarding %s", domain, grant.Service, question.Name)
 		return s.forwardQuery(ctx, query, nil, nil, dnsmessage.Name{})
 	}

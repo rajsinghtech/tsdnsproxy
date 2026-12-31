@@ -1,11 +1,16 @@
 package dns
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
+	"github.com/rajsinghtech/tsdnsproxy/internal/ui"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 )
@@ -96,6 +101,50 @@ func TestUIPeersCarryRulesAndCaps(t *testing.T) {
 	for k, v := range want {
 		if from[k] != v {
 			t.Errorf("%s = %q, want %q", k, from[k], v)
+		}
+	}
+}
+
+func TestUIBlockedFromRulesAndGrants(t *testing.T) {
+	path := writeExampleRules(t, `{
+	  "ads.example.com": {"nxdomain": true, "reason": "Ads are blocked; see https://wiki.example.com/dns"},
+	  "example.com": {"dns": ["198.51.100.5:53"]}
+	}`)
+	rules, err := grants.OpenRulesFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Rules: rules, GrantParser: grants.NewParser()}
+	s.serverGrants = []grants.GrantConfig{{"tracker.example.com": {NXDomain: true}}}
+	srv := &ui.Server{
+		Snapshot: s.UISnapshot,
+		WhoIs: func(context.Context, string) (*ui.Caller, error) {
+			return &ui.Caller{Login: "alice@example.com"}, nil
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/blocked", nil)
+	req.RemoteAddr = "192.0.2.1:9"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Domains []ui.BlockedDomain `json:"domains"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := []ui.BlockedDomain{
+		{Domain: "ads.example.com", Reason: "Ads are blocked; see https://wiki.example.com/dns", Source: "rules", From: path},
+		{Domain: "tracker.example.com", Source: "grant", From: "grant 1 to this node"},
+	}
+	if len(body.Domains) != len(want) {
+		t.Fatalf("domains %+v", body.Domains)
+	}
+	for i := range want {
+		if body.Domains[i] != want[i] {
+			t.Errorf("domain %d = %+v, want %+v", i, body.Domains[i], want[i])
 		}
 	}
 }

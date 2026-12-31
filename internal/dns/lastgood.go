@@ -11,8 +11,10 @@ import (
 // lastGoodGrants keeps each identity's last rules that parsed, so a grant
 // update that fails to parse does not drop rules the peer already had.
 type lastGoodGrants struct {
-	mu    sync.Mutex
-	rules map[string]grants.GrantConfig
+	// perRule carries over only the rules that failed.
+	perRule bool
+	mu      sync.Mutex
+	rules   map[string]grants.GrantConfig
 	// stale holds the identities serving carried rules, with the failure.
 	stale map[string]string
 }
@@ -59,6 +61,9 @@ func (l *lastGoodGrants) apply(identity string, parsed []grants.GrantConfig, fai
 	keep := grants.GrantConfig{}
 	for key, rule := range l.rules[identity] {
 		cur, ok := fresh[key]
+		if l.perRule && !failed[key] && !failed[""] {
+			continue
+		}
 		if !ok || ((failed[key] || failed[""]) && rule.Priority > cur.Priority) {
 			keep[key] = rule
 			fresh[key] = rule
@@ -71,11 +76,19 @@ func (l *lastGoodGrants) apply(identity string, parsed []grants.GrantConfig, fai
 	}
 	if len(fresh) > 0 {
 		l.rules[identity] = fresh
+	} else if l.perRule {
+		delete(l.rules, identity)
 	}
 	if len(keep) == 0 {
 		return parsed, 0
 	}
 	return append([]grants.GrantConfig{keep}, parsed...), len(keep)
+}
+
+func (l *lastGoodGrants) setPerRule(on bool) {
+	l.mu.Lock()
+	l.perRule = on
+	l.mu.Unlock()
 }
 
 // staleCount is the number of identities serving carried rules, and one of

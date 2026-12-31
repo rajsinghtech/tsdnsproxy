@@ -51,7 +51,6 @@ type Manager struct {
 	closeOnce       sync.Once
 	direct          DNSDialer
 	tailnet         DNSDialer
-	tailnetRoutes   DNSDialer
 	logf            func(format string, args ...any)
 	recorder        Recorder
 	policy          Policy
@@ -94,13 +93,12 @@ func NewManager(defaultServers []string, dialers Dialers, logf func(format strin
 		logf = func(format string, args ...any) {}
 	}
 	m := &Manager{
-		unhealthy:     make(map[string]*backendHealth),
-		done:          make(chan struct{}),
-		direct:        dialers.Direct,
-		tailnet:       dialers.Tailnet,
-		tailnetRoutes: dialers.TailnetRoutes,
-		logf:          logf,
-		policy:        Policy{Timeout: DefaultTimeout, Retries: DefaultRetries},
+		unhealthy: make(map[string]*backendHealth),
+		done:      make(chan struct{}),
+		direct:    dialers.Direct,
+		tailnet:   dialers.Tailnet,
+		logf:      logf,
+		policy:    Policy{Timeout: DefaultTimeout, Retries: DefaultRetries},
 	}
 	for _, server := range defaultServers {
 		if strings.TrimSpace(server) == "" {
@@ -193,7 +191,17 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 	p := m.effectivePolicy(ctx)
 	order := m.healthOrder(backends)
 
+	// capAt is when the budget cap ends this call. It stays zero when a
+	// shorter deadline of the caller's own, such as a zone timeout, applies.
+	var capAt time.Time
 	if m.opts.Budget > 0 {
+		capAt = time.Now().Add(m.opts.Budget)
+		if dl, ok := ctx.Deadline(); ok && dl.Before(capAt) {
+			capAt = dl
+			if own, _ := ctx.Value(ownDeadlineKey{}).(time.Time); own.Equal(dl) {
+				capAt = time.Time{}
+			}
+		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, m.opts.Budget)
 		defer cancel()
@@ -232,10 +240,8 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 			// shortened is set when the budget cap leaves this attempt
 			// less than its own timeout.
 			var cutAt time.Time
-			if m.opts.Budget > 0 {
-				if dl, ok := ctx.Deadline(); ok && time.Until(dl) < p.Timeout {
-					cutAt = dl
-				}
+			if !capAt.IsZero() && time.Until(capAt) < p.Timeout {
+				cutAt = capAt
 			}
 			attemptCtx, cancel := context.WithTimeout(ctx, p.Timeout)
 			resp, err := m.attempt(attemptCtx, backend, query)
@@ -276,6 +282,20 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 		}
 	}
 	return giveUp()
+}
+
+type ownDeadlineKey struct{}
+
+// WithOwnTimeout is context.WithTimeout for a deadline that belongs to the
+// caller and not to the budget cap, so an attempt it ends still counts
+// against the backend.
+func WithOwnTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	outer, bounded := ctx.Deadline()
+	ctx, cancel := context.WithTimeout(ctx, d)
+	if dl, _ := ctx.Deadline(); !bounded || dl.Before(outer) {
+		ctx = context.WithValue(ctx, ownDeadlineKey{}, dl)
+	}
+	return ctx, cancel
 }
 
 // attempt runs one exchange with backend. With ValidateReplies the exchange
@@ -404,11 +424,6 @@ func (m *Manager) newBackend(raw string) (Backend, error) {
 	var dialer DNSDialer
 	if ep.Mode == DialTailnet {
 		dialer = m.tailnet
-		// Only an explicit tailnet:// address accepts subnet routes.
-		// A bare address keeps the default tailnet dial without that.
-		if ep.Explicit && m.tailnetRoutes != nil {
-			dialer = m.tailnetRoutes
-		}
 		if dialer == nil {
 			return nil, fmt.Errorf("tailnet dialer is not configured")
 		}

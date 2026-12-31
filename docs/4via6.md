@@ -91,6 +91,8 @@ For an authoritative rule (`translateid` 1 through 65535), an address that is no
 
 So `web.example.internal` at `192.0.2.10` still works for IPv4 clients, and returns nothing for AAAA.
 
+Set `"strictfilter": true` on the rule to drop addresses outside the range, and `"exact": true` to match only the key itself.
+
 How a translating rule differs from plain forwarding:
 
 - The proxy asks the upstream for A, even for an AAAA query. The upstream's own AAAA records are ignored.
@@ -98,7 +100,7 @@ How a translating rule differs from plain forwarding:
 - Answers keep the upstream TTL.
 - An upstream NXDOMAIN is NXDOMAIN. A name with no A record (for example AAAA only) is NOERROR with no records. Both carry the upstream SOA, so they can be cached.
 - An upstream SERVFAIL, REFUSED, or timeout is SERVFAIL.
-- Other types, such as MX or TXT, are NOERROR with no records and are not sent upstream.
+- Other types, such as MX or TXT, are NOERROR with no records and are not sent upstream. List `SRV`, `TXT` or `MX` in `forwardtypes` to answer them.
 
 A `zone` rule differs in that an empty or failed answer goes to the fallback resolvers, and other types are forwarded. See [Zone forwarding](../README.md#zone-forwarding).
 

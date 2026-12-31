@@ -23,7 +23,7 @@ func TestHostDNSFromResolvConf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"10.0.0.53:53", "[2001:db8::53]:53"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"direct://10.0.0.53:53", "direct://[2001:db8::53]:53"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("servers %v, want %v", got, want)
 	}
 }

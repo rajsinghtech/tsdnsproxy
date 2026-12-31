@@ -116,6 +116,8 @@ func parseQType(s string) (dnsmessage.Type, error) {
 		return dnsmessage.TypeMX, nil
 	case "PTR":
 		return dnsmessage.TypePTR, nil
+	case "SRV":
+		return dnsmessage.TypeSRV, nil
 	default:
 		return 0, fmt.Errorf("unsupported type %s", s)
 	}

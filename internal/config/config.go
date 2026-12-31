@@ -23,49 +23,53 @@ import (
 
 // Config is the process configuration.
 type Config struct {
-	AuthKey             string
-	ClientID            string
-	IDToken             string
-	IDTokenFile         string
-	IDTokenAudience     string
-	SPIFFEAgent         string
-	SPIFFEAgentCA       string
-	SPIFFEAgentToken    string
-	Hostname            string
-	StateDir            string
-	State               string
-	ControlURL          string
-	AdvertiseTags       string
-	OverrideDNS         string
-	PeerCacheTTL        time.Duration
-	HTTPAddr            string
-	ListenAddrs         string
-	LogLevel            string
-	LogQueries          bool
-	CapName             string
-	RulesFile           string
-	Grants              bool
-	Unmatched           string
-	MaxInflight         int
-	MaxUDPBytes         int
-	RateLimit           float64
-	RateBurst           int
-	UpstreamTimeout     time.Duration
-	UpstreamRetries     int
-	ServeStale          time.Duration
-	AnswerCacheSize     int
-	AnswerMinTTL        time.Duration
-	AnswerMaxTTL        time.Duration
-	UIAddr              string
-	UIHistory           int
-	UIViewers           []string
-	UIAuditors          []string
-	UITrustedProxyTags  []string
-	UITrustedProxyCIDRs []netip.Prefix
-	UIProxyLoginHeader  string
-	UIProxyNameHeader   string
-	UIProxyGroupsHeader string
-	MetricsRuleLimit    int
+	AuthKey               string
+	ClientID              string
+	IDToken               string
+	IDTokenFile           string
+	IDTokenAudience       string
+	SPIFFEAgent           string
+	SPIFFEAgentCA         string
+	SPIFFEAgentToken      string
+	Hostname              string
+	StateDir              string
+	State                 string
+	ControlURL            string
+	AdvertiseTags         string
+	OverrideDNS           string
+	PeerCacheTTL          time.Duration
+	HTTPAddr              string
+	ListenAddrs           string
+	LogLevel              string
+	LogQueries            bool
+	CapName               string
+	RulesFile             string
+	Grants                bool
+	Unmatched             string
+	MaxInflight           int
+	MaxUDPBytes           int
+	RateLimit             float64
+	RateBurst             int
+	UpstreamTimeout       time.Duration
+	UpstreamRetries       int
+	ServeStale            time.Duration
+	AnswerCacheSize       int
+	AnswerMinTTL          time.Duration
+	AnswerMaxTTL          time.Duration
+	UIAddr                string
+	UIHistory             int
+	UIViewers             []string
+	UIAuditors            []string
+	UITrustedProxyTags    []string
+	UITrustedProxyCIDRs   []netip.Prefix
+	UIProxyLoginHeader    string
+	UIProxyNameHeader     string
+	UIProxyGroupsHeader   string
+	PeerAPIACL            string
+	LastGoodPerRule       bool
+	RefuseDefaultUpstream bool
+	UnknownEnv            string
+	MetricsRuleLimit      int
 
 	UpstreamBudget   time.Duration
 	FailoverOnRCode  bool
@@ -121,6 +125,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
+	cfg.normalizeExtra()
 	cfg.CapName = strings.TrimSpace(cfg.CapName)
 	cfg.Unmatched = strings.ToLower(strings.TrimSpace(cfg.Unmatched))
 	cfg.UIViewers = splitList(raw.viewers)
@@ -208,6 +213,7 @@ func registerFlags(fs *flag.FlagSet, cfg *Config, raw *rawFlags, getenv func(str
 	fs.BoolVar(&cfg.DetachWhois, "detach-whois", env.bool("detach-whois", "TSDNSPROXY_DETACH_WHOIS"), "run a shared whois lookup independently of the client that started it")
 	fs.BoolVar(&cfg.NormalizeQueries, "normalize-queries", env.bool("normalize-queries", "TSDNSPROXY_NORMALIZE_QUERIES"), "send upstream a query with RD set, its own EDNS record, and the standard opcode")
 	fs.BoolVar(&cfg.DetachCacheLoad, "detach-cache-load", env.bool("detach-cache-load", "TSDNSPROXY_DETACH_CACHE_LOAD"), "run a shared answer cache load independently of the client that started it")
+	registerExtraFlags(fs, cfg, getenv, env)
 }
 
 // Validate checks the values that can be rejected before the process starts.
@@ -290,6 +296,9 @@ func (c Config) Validate() error {
 	}
 	if c.Unmatched != UnmatchedForward && c.Unmatched != UnmatchedRefuse {
 		return fmt.Errorf("unmatched %q is not forward or refuse", c.Unmatched)
+	}
+	if err := c.validateExtra(); err != nil {
+		return err
 	}
 	if err := c.validateIdentity(); err != nil {
 		return err

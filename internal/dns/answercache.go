@@ -31,6 +31,9 @@ type answerKey struct {
 	qclass uint16
 	do     bool
 	cd     bool
+	// edns keeps answers with an OPT record, such as a blocked answer's
+	// extended error, from reaching a client that sent no OPT.
+	edns   bool
 	policy [32]byte
 	src    string
 	// vips is the service VIP table generation when the rules hold a
@@ -487,6 +490,7 @@ func newAnswerKey(q *dnsmessage.Message, cfgs []grants.GrantConfig, src netip.Ad
 	key.qclass = uint16(question.Class)
 	key.do = queryDO(q)
 	key.cd = q.CheckingDisabled
+	key.edns = hasOPT(q)
 	if policyBindsSource(cfgs) && src.IsValid() {
 		key.src = src.String()
 	}

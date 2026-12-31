@@ -212,3 +212,19 @@ func TestNilChecker(t *testing.T) {
 		t.Fatalf("nil status: %+v", st)
 	}
 }
+
+func TestCheckCountsInvalidRules(t *testing.T) {
+	h := newHarness(t)
+	bad := granted(`{"ok.example.com":{"dns":["192.0.2.53"]},"bad.example.com":{"static":{"a":["x"]}},"typo.example.com":{"dns":["192.0.2.53"],"translate_id":1}}`)
+	h.rules = append(append(bad, bad...), granted(`[]`)...)
+	h.check(0)
+	st := h.c.Status()
+	if st.GrantRules != 2 || st.InvalidRules != 2 || st.UnknownFieldRules != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	h.rules = granted(`{"ok.example.com":{"dns":["192.0.2.53"]}}`)
+	h.check(time.Minute)
+	if st := h.c.Status(); st.InvalidRules != 0 || st.UnknownFieldRules != 0 {
+		t.Fatalf("after fix: %+v", st)
+	}
+}

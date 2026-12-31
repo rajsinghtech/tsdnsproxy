@@ -72,6 +72,8 @@ func Usage(w io.Writer, all bool) {
 	empty := func(string) string { return "" }
 	registerFlags(fs, &cfg, &raw, empty, &envParser{getenv: empty, errs: map[string]error{}})
 	fmt.Fprintln(w, "Usage: tsdnsproxy [flags]")
+	fmt.Fprintln(w, "       tsdnsproxy validate [-cap-name name] [-json] file...")
+	fmt.Fprintln(w, "       tsdnsproxy check-config [flags]")
 	fmt.Fprintln(w, "Every flag can also be set with the environment variable listed in the README.")
 	fmt.Fprintln(w)
 	fs.VisitAll(func(f *flag.Flag) {

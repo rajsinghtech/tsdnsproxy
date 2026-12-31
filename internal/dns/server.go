@@ -29,6 +29,7 @@ import (
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
+	"tailscale.com/wgengine/filter"
 )
 
 // serviceConfig describes a Tailscale Service to host DNS over.
@@ -70,6 +71,14 @@ type Server struct {
 	// RefuseUnmatched answers REFUSED for a name that matches no rule
 	// instead of forwarding it to the default upstreams.
 	RefuseUnmatched bool
+	// RefuseDefaultUpstream keeps matched rules off the default upstreams
+	// when RefuseUnmatched is also set.
+	RefuseDefaultUpstream bool
+	// LastGoodPerRule carries over only the failed rules of a bad grant update.
+	LastGoodPerRule bool
+	// PeerAPIACL is off, log, or enforce for the port 53 check on PeerAPI
+	// callers. Empty is off.
+	PeerAPIACL string
 
 	// MaxUDP is the largest UDP response written to a client.
 	// Zero means 1232 bytes. Clients that send no EDNS OPT still get 512.
@@ -124,6 +133,11 @@ type Server struct {
 	HistoryLimit int
 
 	lastGood lastGoodGrants
+
+	peerACLLog  logSampler
+	peerTargets *peerACLTargets
+	// peerFilter replaces the node packet filter in tests.
+	peerFilter func() *filter.Filter
 
 	limiter *sourceLimiter
 	answers *answerCache
@@ -339,7 +353,7 @@ func (s *Server) runUDP(ctx context.Context, listenAddr string) error {
 	s.Logf("listening on %s (UDP)", listenAddr)
 	s.addBound("udp", listenAddr, "")
 	defer s.removeBound("udp", listenAddr, "")
-	return s.serveUDP(ctx, pc)
+	return s.serveUDP(listenerContext(ctx, s.shouldUseTSNet(listenAddr)), pc)
 }
 
 // serveUDP reads queries from pc until ctx is canceled.
@@ -440,7 +454,7 @@ func (s *Server) runTCP(ctx context.Context, listenAddr string) error {
 	s.Logf("listening on %s (TCP)", listenAddr)
 	s.addBound("tcp", listenAddr, "")
 	defer s.removeBound("tcp", listenAddr, "")
-	return s.serveTCP(ctx, listener)
+	return s.serveTCP(listenerContext(ctx, s.shouldUseTSNet(listenAddr)), listener)
 }
 
 // serveTCP accepts connections until ctx is canceled.
@@ -867,7 +881,7 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 		})
 	}
 	if err != nil {
-		if s.RequireWhois && (!hasRules || !s.RulesOnly) && s.tailnetSource(host) {
+		if s.RequireWhois && (!hasRules || !s.RulesOnly) && !onHostListener(ctx) && s.tailnetSource(host) {
 			return nil, fmt.Errorf("whois %s: %w", host, err)
 		}
 		if hasRules {
@@ -913,6 +927,7 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 			s.Metrics.RulesParseError("grant")
 		}
 		var carried int
+		s.lastGood.setPerRule(s.LastGoodPerRule)
 		parsed, carried = s.lastGood.apply(cacheKey.Identity+"|"+cacheKey.CapName, parsed, failures)
 		if carried > 0 {
 			s.logger().Warn("grant update failed to parse; keeping last good rules", "identity", identity, "kept", carried, "err", failures[0].String())
@@ -928,6 +943,22 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	s.Logf("[v] merging rules file with %d grant configs for %s", len(parsed), identity)
 	s.notePeer(host, whois, parsed, "grant", false)
 	return grants.ApplyRules(fileRules, parsed, false), nil
+}
+
+type hostListenerKey struct{}
+
+// listenerContext marks queries from a listener on the host network, where
+// a 100.64.0.0/10 source need not be a tailnet node.
+func listenerContext(ctx context.Context, tailnet bool) context.Context {
+	if tailnet {
+		return ctx
+	}
+	return context.WithValue(ctx, hostListenerKey{}, true)
+}
+
+func onHostListener(ctx context.Context) bool {
+	v, _ := ctx.Value(hostListenerKey{}).(bool)
+	return v
 }
 
 // tailnetSource reports whether host is a tailnet address.
@@ -1087,6 +1118,9 @@ func (s *Server) resolveCached(ctx context.Context, query *dnsmessage.Message, g
 	raw, res, err := s.resolveShared(ctx, query, grantConfigs, src)
 	if err == nil && len(raw) >= dnsHeaderSize {
 		raw = echoRecursionDesired(raw, query.RecursionDesired)
+		if !hasOPT(query) {
+			raw = withoutOPT(raw)
+		}
 	}
 	return raw, res, err
 }
@@ -1158,7 +1192,7 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	kind := ruleKind(grant)
 	switch kind {
 	case kindNXDomain:
-		return s.handleNXDomain(query, domain)
+		return s.handleNXDomain(query, domain, grant.Reason)
 	case kindStatic:
 		return s.handleStatic(query, domain, &grant, src)
 	case kindIPNames:
@@ -1176,6 +1210,10 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	if id, ok := grant.ExplicitTranslateID(); ok && id > grants.MaxTranslateID {
 		s.Logf("rejecting grant for %s: translateid %d is outside 0-%d", domain, id, grants.MaxTranslateID)
 		return nil, fmt.Errorf("translateid %d is outside 0-%d", id, grants.MaxTranslateID)
+	}
+	if kind != kindZone && s.noDefaultUpstream() && !hasServers(grant.DNS) {
+		s.Logf("[v] refusing %s: rule %s has no upstreams", queryName, domain)
+		return refusedResponse(query)
 	}
 	switch kind {
 	case kindZone:
@@ -1212,6 +1250,14 @@ func (s *Server) processQuery(ctx context.Context, query *dnsmessage.Message, gr
 	if err != nil {
 		return nil, err
 	}
+	if grant.StrictFilter {
+		var msg dnsmessage.Message
+		if err := msg.Unpack(response); err != nil {
+			return nil, fmt.Errorf("unpack response: %w", err)
+		}
+		strictFilter(&msg, &grant, domain)
+		return msg.Pack()
+	}
 
 	return response, nil
 }
@@ -1246,11 +1292,15 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 		response.RCode = dnsmessage.RCodeServerFailure
 		return response.Pack()
 	}
+	extra := false
 	if question.Type != dnsmessage.TypeA && question.Type != dnsmessage.TypeAAAA {
-		return response.Pack()
+		if !grant.ForwardsType(question.Type) {
+			return response.Pack()
+		}
+		extra = true
 	}
 	askType := question.Type
-	if siteID > 0 {
+	if siteID > 0 && !extra {
 		askType = dnsmessage.TypeA
 	}
 	upstream, err := s.authoritativeAsk(ctx, question.Name.String(), domain, grant, askType)
@@ -1271,10 +1321,37 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 		return response.Pack()
 	}
 
+	if extra {
+		// Only records of the asked type survive, so no address record in
+		// any section reaches the client.
+		for _, ans := range upstream.Answers {
+			if ans.Header.Type == askType {
+				ans.Header.Name = question.Name
+				ans.Header.Class = question.Class
+				response.Answers = append(response.Answers, ans)
+			}
+		}
+		if len(response.Answers) == 0 {
+			response.Authorities = soaRecords(upstream.Authorities)
+		}
+		return response.Pack()
+	}
+
 	found := false
 	var upstreamTTL uint32
+	filtered := false
+	chainTTL, chained := uint32(0), false
+	for _, ans := range upstream.Answers {
+		if ans.Header.Type == dnsmessage.TypeCNAME && (!chained || ans.Header.TTL < chainTTL) {
+			chainTTL, chained = ans.Header.TTL, true
+		}
+	}
 	for _, ans := range upstream.Answers {
 		ttl := ans.Header.TTL
+		if grant.StrictFilter && !strictKeeps(ans, askType, grant) {
+			filtered = true
+			continue
+		}
 		switch body := ans.Body.(type) {
 		case *dnsmessage.AResource:
 			if askType != dnsmessage.TypeA {
@@ -1290,6 +1367,10 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 				continue
 			}
 			site, translate := s.translationTarget(ip, grant, configs)
+			if grant.StrictFilter && !translate {
+				filtered = true
+				continue
+			}
 			if question.Type == dnsmessage.TypeA {
 				if !translate {
 					response.Answers = append(response.Answers, aRecord(question, ip, ttl))
@@ -1312,9 +1393,16 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 			response.Answers = append(response.Answers, aaaaRecord(question, netip.AddrFrom16(body.AAAA), ttl))
 		}
 	}
+	if chained && chainTTL < upstreamTTL {
+		upstreamTTL = chainTTL
+	}
 	if !found {
 		response.Authorities = soaRecords(upstream.Authorities)
-	} else if s.TranslateSOA && len(response.Answers) == 0 {
+	}
+	switch {
+	case filtered && len(response.Answers) == 0 && len(response.Authorities) == 0:
+		response.Authorities = strictSOA(domain)
+	case found && s.TranslateSOA && len(response.Answers) == 0:
 		s.Logf("[v] authoritative %s %v: empty answer with synthetic SOA", question.Name, question.Type)
 		return staticNODATA(query, staticZone(domain), upstreamTTL)
 	}
@@ -1454,6 +1542,30 @@ func echoRecursionDesired(raw []byte, rd bool) []byte {
 	}
 	out := append([]byte(nil), raw...)
 	out[2] ^= bit
+	return out
+}
+
+// withoutOPT removes OPT records from raw. RFC 6891 forbids sending one to
+// a client that sent none.
+func withoutOPT(raw []byte) []byte {
+	if raw[10] == 0 && raw[11] == 0 {
+		return raw
+	}
+	var msg dnsmessage.Message
+	if err := msg.Unpack(raw); err != nil || !hasOPT(&msg) {
+		return raw
+	}
+	kept := msg.Additionals[:0]
+	for _, rr := range msg.Additionals {
+		if rr.Header.Type != dnsmessage.TypeOPT {
+			kept = append(kept, rr)
+		}
+	}
+	msg.Additionals = kept
+	out, err := msg.Pack()
+	if err != nil {
+		return raw
+	}
 	return out
 }
 

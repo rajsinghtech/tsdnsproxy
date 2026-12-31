@@ -1,11 +1,13 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
-	"github.com/rajsinghtech/tsdnsproxy/internal/grants"
+	"tailscale.com/client/local"
+	"tailscale.com/ipn"
 )
 
 func TestAppendDNSServer(t *testing.T) {
@@ -32,54 +34,69 @@ func TestAppendDNSServer(t *testing.T) {
 	}
 }
 
-func TestNeedsTailnetRoutes(t *testing.T) {
-	no, err := needsTailnetRoutes([]string{"10.0.0.53:53", "direct://10.0.0.54:53"}, nil)
-	if err != nil || no {
-		t.Fatalf("bare default = %v %v", no, err)
+var _ prefsEditor = (*local.Client)(nil)
+
+type fakePrefs struct {
+	prefs   ipn.Prefs
+	getErr  error
+	editErr error
+	ignore  bool
+	edits   []ipn.MaskedPrefs
+}
+
+func (f *fakePrefs) GetPrefs(context.Context) (*ipn.Prefs, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
 	}
-	yes, err := needsTailnetRoutes([]string{"10.0.0.53:53", "tailnet://10.0.0.53:53"}, nil)
-	if err != nil || !yes {
-		t.Fatalf("prefix = %v %v", yes, err)
+	p := f.prefs
+	return &p, nil
+}
+
+func (f *fakePrefs) EditPrefs(_ context.Context, mp *ipn.MaskedPrefs) (*ipn.Prefs, error) {
+	f.edits = append(f.edits, *mp)
+	if f.editErr != nil {
+		return nil, f.editErr
+	}
+	if mp.RouteAllSet && !f.ignore {
+		f.prefs.RouteAll = mp.RouteAll
+	}
+	p := f.prefs
+	return &p, nil
+}
+
+func TestAcceptRoutesTurnsOnRouteAll(t *testing.T) {
+	f := &fakePrefs{}
+	if err := acceptRoutes(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	if !f.prefs.RouteAll {
+		t.Fatal("RouteAll is still off")
+	}
+	if len(f.edits) != 1 || !f.edits[0].RouteAllSet || !f.edits[0].RouteAll {
+		t.Fatalf("edits = %+v, want one RouteAll=true edit", f.edits)
+	}
+	// Only RouteAll is masked, so other prefs are left alone.
+	if mp := f.edits[0]; mp.WantRunningSet || mp.ExitNodeIDSet || mp.AdvertiseRoutesSet || mp.CorpDNSSet {
+		t.Fatalf("edit touches more than RouteAll: %+v", mp)
 	}
 
-	path := filepath.Join(t.TempDir(), "rules.json")
-	body := `{
-	  "example.internal": {
-	    "dns": ["tailnet://10.0.0.53:53"],
-	    "translateid": 1
-	  }
-	}`
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+	if err := acceptRoutes(context.Background(), f); err != nil {
 		t.Fatal(err)
 	}
-	rules, err := grants.OpenRulesFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if len(f.edits) != 1 {
+		t.Fatalf("RouteAll was already on but EditPrefs ran again: %d edits", len(f.edits))
 	}
-	yes, err = needsTailnetRoutes([]string{"10.0.0.53:53"}, rules)
-	if err != nil || !yes {
-		t.Fatalf("rules file = %v %v", yes, err)
-	}
+}
 
-	barePath := filepath.Join(t.TempDir(), "bare.json")
-	bareBody := `{
-	  "example.internal": {
-	    "dns": ["10.0.0.53:53"],
-	    "translateid": 1
-	  }
-	}`
-	if err := os.WriteFile(barePath, []byte(bareBody), 0o644); err != nil {
-		t.Fatal(err)
+func TestAcceptRoutesReportsFailures(t *testing.T) {
+	ctx := context.Background()
+	if err := acceptRoutes(ctx, &fakePrefs{getErr: errors.New("no localapi")}); err == nil || !strings.Contains(err.Error(), "no localapi") {
+		t.Fatalf("GetPrefs failure = %v", err)
 	}
-	bareRules, err := grants.OpenRulesFile(barePath)
-	if err != nil {
-		t.Fatal(err)
+	if err := acceptRoutes(ctx, &fakePrefs{editErr: errors.New("denied")}); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("EditPrefs failure = %v", err)
 	}
-	no, err = needsTailnetRoutes([]string{"10.0.0.53:53"}, bareRules)
-	if err != nil || no {
-		t.Fatalf("bare rules = %v %v", no, err)
-	}
-	if _, err := needsTailnetRoutes([]string{"ftp://10.0.0.53:53"}, nil); err == nil {
-		t.Fatal("expected bad scheme error")
+	if err := acceptRoutes(ctx, &fakePrefs{ignore: true}); err == nil || !strings.Contains(err.Error(), "still false") {
+		t.Fatalf("ignored edit = %v", err)
 	}
 }

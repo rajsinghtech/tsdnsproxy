@@ -93,7 +93,11 @@ func (s *Server) ServePeerDNS(h ipnlocal.PeerAPIHandler, w http.ResponseWriter, 
 	defer s.release()
 
 	pc := &replyConn{}
-	s.handleQuery(r.Context(), pc, addr, query, "peerapi")
+	if s.peerACLRefuses(h) {
+		s.refusePeerQuery(pc, query)
+	} else {
+		s.handleQuery(r.Context(), pc, addr, query, "peerapi")
+	}
 	if len(pc.reply) == 0 {
 		http.Error(w, "invalid dns query", http.StatusBadRequest)
 		return

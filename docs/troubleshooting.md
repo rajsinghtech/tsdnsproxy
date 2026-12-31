@@ -37,7 +37,7 @@ The capability arrives but a rule doesn't apply. The log says why:
 - `"msg":"dropping ipnames zone with conflicting settings"`: two grants define the same `ipnames` zone differently.
 - A CIDR key with no translating domain rule does nothing. See [CIDR keys](4via6.md#cidr-keys).
 
-If two grants give one device the same key, one wins and you can't pick which. Define each key once per device.
+If two grants give one device the same key, the one with the higher `priority` wins. With equal priorities either may win, so set `priority` or define each key once per device.
 
 ## It works on one tailnet but not another
 
@@ -64,7 +64,7 @@ If `dig @100.64.0.53 nas.home.example.com AAAA` gives the right address, DNS is 
 The query log line is `warn`, and the line before it says why.
 
 - `failed to process query from ...: backend query: all backends failed`: the proxy can't reach the upstream.
-  - Use `tailnet://10.0.0.53` for a resolver behind a subnet router. A bare address doesn't turn on routes. You'll see `setting RouteAll=true` in the log when routes come on.
+  - A resolver behind a subnet router needs a route that the router advertises and that is approved. The proxy accepts subnet routes at startup; you'll see `setting RouteAll=true` (or `RouteAll already enabled`) in the log before the tailnet comes up. A `connect: network is unreachable` dial error means no accepted route covers the resolver.
   - A 4via6 route only covers IPv6. The proxy dials the resolver over IPv4, so it needs a plain route like `10.0.0.53/32`, or it has to run inside the site and use `direct://`.
   - The proxy needs a grant to the resolver on port 53.
 - `no backends available`: every upstream is backing off after failures, up to 5 minutes. A restart clears it.

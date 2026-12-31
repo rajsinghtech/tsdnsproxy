@@ -154,7 +154,7 @@ Every flag has an environment variable (`-cap-name` is `TSDNSPROXY_CAP_NAME`). T
 | `-rules-file` | Rules for every client, from a file. |
 | `-grants` | `false` ignores grants and uses only the rules file. |
 | `-unmatched` | `forward` (default) or `refuse` names that match no rule. |
-| `-override-dns` | Default upstreams. Empty uses the nameservers in `/etc/resolv.conf`, and startup fails if there are none. |
+| `-override-dns` | Default upstreams. Empty uses the nameservers in `/etc/resolv.conf`, dialed as `direct://`, and startup fails if there are none. |
 | `-ui-addr` | Status page on the tailnet. Default `:80`. |
 | `-ui-viewers`, `-ui-auditors` | Who can open the status page, and who can see other people's queries. |
 | `-log-level` | `debug` shows why each query got its answer. |
@@ -173,7 +173,7 @@ Start here:
 Symptoms and fixes:
 
 - Name falls through to public DNS: the client has no matching grant, or the cap name is wrong.
-- SERVFAIL: the proxy can't reach the upstream. Use `tailnet://` for resolvers behind a subnet router, and grant the proxy access to them.
+- SERVFAIL: the proxy can't reach the upstream. Make sure a subnet router advertises a route to the resolver and the proxy has a grant to it.
 - A query is empty but AAAA works: expected for a 4via6 name.
 - `dig` works but the host is unreachable: DNS is fine, it's the route. Check the client accepts routes and has a grant to the 4via6 range.
 - A policy change takes a few minutes: grants are cached for 5 minutes per client.
@@ -218,6 +218,16 @@ flowchart TD
 5. Cache the answer. Clients with the same rules share cache entries.
 6. On UDP, if the answer doesn't fit, set `TC` so the client retries over TCP.
 
+### PeerAPI access check
+
+Tailscale lets PeerAPI traffic past the packet filter, so a peer that can see the proxy node could ask `/dns-query` without a grant to port 53. `-peerapi-acl` checks whether the node's packet filter lets that peer reach UDP or TCP port 53 on the node's own address. Access to a custom tailnet port in `-listen-addrs`, or to a hosted Tailscale Service's address and port, counts too. The access may come from any ACL or grant.
+
+- `log` (default): answer anyway, and log `peerapi acl denied` at most once a minute per peer, with `suppressed` counting the lines held back.
+- `enforce`: answer REFUSED and send nothing upstream.
+- `off`: skip the check.
+
+Watch `tsdnsproxy_peerapi_acl_checks_total{result="denied"}` before moving to `enforce`.
+
 ### Rule fields
 
 - `dns`: upstreams, tried in order. `10.0.0.53`, `10.0.0.53:53`, `tailnet://10.0.0.53`, or `direct://10.0.0.53`. Port defaults to 53.
@@ -229,16 +239,33 @@ flowchart TD
 - `allowips`, `denyips`: which IPv4 answers get translated. `denyips` wins. With `allowips` empty, everything is translated except loopback, link-local, multicast, `0.0.0.0/8`, `255.255.255.255`, and `100.64.0.0/10`, which means public addresses too. Set `allowips`.
 - `timeout`: per-attempt upstream timeout for this rule, `50ms` to `10s`.
 - `retries`: extra passes over `dns` after all upstreams failed, `0` to `5`.
+- `reason`: why an `nxdomain` rule blocks, sent as the extended DNS error text. See [Blocking names](#blocking-names).
 - `priority`: decides between rules that match a name equally well, such as two grants with the same key. Higher wins, default `0`.
+- `exact`: `true` limits the rule to its own name. Subdomains fall through to a less specific rule or to `-unmatched`. Against another rule on the same key it ranks like a rule without `exact`, so `priority` decides. Not for `static`, `service`, `ipnames`, or CIDR keys.
+- `strictfilter`: `true` drops addresses that `allowips` and `denyips` reject, instead of passing them through. Needs `allowips` or `denyips`. A 4via6 rule then answers only translated addresses. Other rules lose rejected A and AAAA records in every section, and all HTTPS and SVCB records. An emptied answer is NOERROR with no records. Not for `zone`, `static`, `service`, `ipnames`, `nxdomain`, or CIDR keys.
+- `forwardtypes`: extra query types a `translateid` rule asks its upstream for, any of `SRV`, `TXT`, `MX`. Only records of that type come back, under the asked name, and address records are stripped. HTTPS, SVCB and every other type stay empty. Not for `zone` rules.
 - `static`, `zone`, `ipnames`, `nxdomain`, `service`: see below.
 
 A domain key matches itself and everything under it. The longest match wins. `static` and `service` keys are the exceptions, see below.
 
-Two grants can give the same key, for example a block for every client and an allow for one group. The control plane does not promise the order it delivers grants in, so without `priority` the winner of such a tie can change. Give the rule that should win a higher `priority`. It only settles ties: a longer key still beats it. A rules file has one rule per key, so `priority` changes nothing there, and an ACL grant still replaces a rules-file rule with the same key. Duplicate `ipnames` zones are merged or dropped as before, whatever their priority.
+Two grants can give the same key, for example a block for every client and an allow for one group. The control plane does not promise the order it delivers grants in, so without `priority` the winner of such a tie can change. Give the rule that should win a higher `priority`. It only settles ties: a longer key still beats it. On the same key, a `static` or `service` rule beats any other kind, and a static wildcard beats a plain rule for its parent, whatever their priorities. A rules file has one rule per key, so `priority` changes nothing there, and an ACL grant still replaces a rules-file rule with the same key. Duplicate `ipnames` zones are merged or dropped as before, whatever their priority.
 
 A CIDR key like `"10.1.0.0/16": { "translateid": 2 }` picks a different site for answers inside that range. It only applies when the domain rule already translates. See [CIDR keys](docs/4via6.md#cidr-keys).
 
 In a grant, a bad rule is logged and the other keys still apply. The client keeps the last good version of the bad rule if it had one. An unknown field is logged and ignored. In a rules file, any bad rule or unknown field rejects the whole file, and the previous file stays in use.
+
+By default a bad grant rule also keeps every other rule the same update removed. `-last-good-per-rule` keeps only the rules that failed, so removed rules go away. When a whole grant value can't be read, every missing rule is still kept.
+
+### Validating rules
+
+`tsdnsproxy validate` checks rules without starting the proxy or needing credentials:
+
+```bash
+tsdnsproxy validate -cap-name example.com/cap/dns policy.hujson
+cat rules.json | tsdnsproxy validate -json -
+```
+
+It reads a whole tailnet policy, an array of grants, an array of grant values, or one rules map, in JSON or HuJSON. It reports every rule the proxy would drop, and also unknown, miscased, duplicate and null fields. Exit status is 0 when valid, 1 for invalid rules, and 2 for bad usage or an unreadable file. `-json` prints `valid`, `rules`, and `errors` with `file`, `path`, `rule` and `error`. A policy that holds rules under another capability ending in `/tsdnsproxy` is reported, so a missing `-cap-name` doesn't pass silently. Run the same version you deploy.
 
 ### Static records
 
@@ -333,13 +360,17 @@ Answer NXDOMAIN for a name and everything under it, no upstream:
 ```json
 {
   "tracker.example.com": { "nxdomain": true },
+  "ads.example.com": { "nxdomain": true, "reason": "Ads are blocked, see https://wiki.example.com/dns" },
   "status.tracker.example.com": { "dns": ["192.0.2.53"] }
 }
 ```
 
 - The key itself and every name under it get NXDOMAIN for every query type, with an SOA owned by the key so resolvers cache the miss for 60 seconds.
-- A longer key still wins, so `status.tracker.example.com` above is forwarded as usual.
-- `nxdomain` can't be combined with any other field but `priority`, or used on a CIDR or wildcard key.
+- A longer key still wins, so `status.tracker.example.com` above is forwarded as usual. A caching resolver between clients and the proxy may follow RFC 8020 and treat every name under a blocked key as missing.
+- `nxdomain` can't be combined with any other field but `priority`, `reason`, and `exact`, or used on a CIDR or wildcard key.
+- `reason` is optional text, such as a policy summary or a help URL: up to 200 bytes of printable UTF-8, no leading or trailing space. Only `nxdomain` rules may set it.
+- A query with an EDNS OPT record (`dig +edns`, and most resolvers) gets an OPT back with an RFC 8914 Extended DNS Error: code 15 (Blocked), with `reason` or `Blocked by DNS policy` as the text. A query without OPT gets no OPT. The answer is never an address, so nothing is redirected or intercepted.
+- The status page lists every blocked key with its reason under Blocked domains.
 - An ACL grant with the same key replaces a rules-file `nxdomain` rule for the clients it covers, like any other rule. Run with `-grants=false` if the block must hold for everyone.
 
 ### Unmatched names
@@ -348,11 +379,18 @@ By default a name with no rule goes to the default upstreams. `-unmatched=refuse
 
 Use it when clients should only resolve names you list. If you don't control the tailnet policy, also set `-grants=false`, since anyone who can edit the policy can add rules.
 
+Even with `-unmatched=refuse`, some matched rules fall back to the default upstreams. `-refuse-default-upstream` stops that. It has no effect with `-unmatched=forward`.
+
+- A `zone` rule without `fallback` returns its upstream's own NXDOMAIN or empty answer, or SERVFAIL when the upstream fails, so a stale answer can be served.
+- A `rewrite` or `translateid` rule without `dns` gets REFUSED.
+- A `service` rule with no VIP and no `addrs` gets SERVFAIL.
+
 ### Upstreams and dialing
 
-- Bare address: dialed through the tsnet node. Non-tailnet addresses go out over the host network.
-- `tailnet://`: dialed through the tailnet with subnet routes on. Use this for resolvers behind a subnet router.
-- `direct://`: always the host network. Use this when the proxy runs inside the site.
+- Bare address or `tailnet://`: dialed through the tsnet node. Tailnet nodes and addresses inside an advertised subnet route (including 4via6) go over the tailnet. Anything else goes out over the host network. `tailnet://` only makes the intent explicit.
+- `direct://`: always the host network. Use this when the proxy runs inside the site, or for a host resolver that an advertised route could cover.
+
+The proxy always accepts subnet routes. It turns them on before it joins the tailnet, so the first query to a resolver behind a subnet router works whether the upstream comes from `-override-dns`, the rules file, or an ACL grant. The nameservers read from `/etc/resolv.conf` are dialed as `direct://`, so a subnet route never captures the host's own resolvers.
 
 UDP first, then TCP if UDP fails or the answer is truncated. Each attempt is bounded by `-upstream-timeout` (default `2s`), and when every upstream fails the list is tried again `-upstream-retries` times (default `1`). A rule's own `timeout` and `retries` override them for that rule. The query deadline is the timeout times the number of passes times the number of upstreams, kept between 1 and 30 seconds. With the defaults and one upstream that's 4 seconds. A failed upstream backs off from 1 second up to 5 minutes, but it's still tried last, so a single upstream keeps getting asked.
 
@@ -368,11 +406,11 @@ These flags are off by default. Each one changes one behavior, and with all of t
 
 - `-failover-on-rcode`: when an upstream answers SERVFAIL or REFUSED, try the next one. The reply counts in `tsdnsproxy_upstream_errors_total` for that upstream. It doesn't put the upstream in backoff or clear an existing backoff, because one broken name is enough to cause it. If no upstream does better, the client gets the first error reply. An upstream that sent an error reply isn't asked again in the same query.
 - `-upstream-budget`: cap the total time one query spends on upstreams, across every upstream and retry. `50ms` to `30s`, `0` is off. It also caps rules with their own `timeout` and `retries`. An attempt cut short by the cap doesn't put its upstream in backoff.
-- `-translate-soa`: when a `translateid` rule gets A records from upstream and translation leaves the answer empty, add a synthetic SOA for the rule's domain with the shortest upstream TTL. The empty answer can then be cached and served stale.
+- `-translate-soa`: when a `translateid` rule gets A records from upstream and translation leaves the answer empty, add a synthetic SOA for the rule's domain with the shortest TTL among the upstream A and CNAME records. The empty answer can then be cached and served stale.
 - `-validate-replies`: send a random ID with each upstream attempt and accept a reply only when its question matches the one asked. A UDP reply that doesn't match is ignored until a matching one arrives or the attempt times out. An error reply may leave out the question if it has no answers. `translateid` rules, and A and AAAA queries under `zone` rules, use only the records reached through the CNAME chain from the name asked. A CNAME loop, or a chain longer than 16, fails that upstream answer.
-- `-require-whois`: when the whois lookup for a client at a tailnet address fails, answer SERVFAIL. Without it, that client gets the proxy node's own grants, or only the rules file when one is loaded. Clients outside the tailnet address ranges are handled as before, and so is every client with `-grants=false`.
+- `-require-whois`: when the whois lookup for a client at a tailnet address fails, answer SERVFAIL. Without it, that client gets the proxy node's own grants, or only the rules file when one is loaded. Clients outside the tailnet address ranges, and clients of a listener on the host network such as `0.0.0.0`, are handled as before, and so is every client with `-grants=false`.
 - `-detach-whois`: run a whois lookup shared by several queries on its own context with the usual 5 second timeout. A client that gives up doesn't fail the lookup for the others.
-- `-normalize-queries`: build the query sent upstream from the question alone, with RD set and an EDNS record of the proxy's own. The DO and CD bits are kept because they are part of the cache key. Other header flags, EDNS options, and extra records from the client are dropped. The reply carries the client's RD bit. A query with an opcode other than the standard one gets NOTIMP.
+- `-normalize-queries`: build the query sent upstream from the question alone, with RD set and an EDNS record of the proxy's own. The DO and CD bits are kept because they are part of the cache key. Other header flags, EDNS options, and extra records from the client are dropped. The reply carries the client's RD bit, and has no EDNS record when the client sent none. A query with an opcode other than the standard one gets NOTIMP.
 - `-detach-cache-load`: run an answer cache load on its own context with the query's deadline. A client that disconnects during the load doesn't cause a SERVFAIL to be cached for everyone who shares that entry.
 
 ### Status page
@@ -381,6 +419,7 @@ These flags are off by default. Each one changes one behavior, and with all of t
 
 - Status: version, uptime, listeners, the cap name, whether grants are on, what happens to unmatched names, and cache hits. Under it, who you're viewing as.
 - Test a name: which rule a name hits for you. Tick "Resolve upstream" to send the query for real.
+- Blocked domains: the `nxdomain` keys among those rules, each with its `reason`, or `Blocked by DNS policy`. `reason` URLs are links.
 - Rules: the rules file and any grants the proxy node itself holds.
 - Peers: devices that asked recently. Each shows its node, IP, and user or tags, and the rules it gets with where each came from, like "grant 1 to alice.example.ts.net" or the rules file path.
 - Recent queries: who asked (node, IP, and user or tags), the name and type, the action and rcode, the latency, and whether it came from the cache. `-ui-history` sets how many are kept, and `0` turns the log off.
@@ -403,6 +442,8 @@ The login header is required. A trusted proxy request without it, or with it emp
 A device that connects directly gets in with a capability its node holds. It has no groups, so give direct viewers a capability.
 
 A user behind a trusted proxy gets in only with a group the proxy forwards. The proxy node's own capability doesn't count for the users behind it, so a tag proxy needs a group in `-ui-viewers` or `-ui-auditors`. Users behind a CIDR proxy get in when `-ui-viewers` lists no groups.
+
+`GET /api/blocked`, for anyone who can open the page, lists the same blocked keys: `domains`, each with `domain`, `reason` (empty when not set), `source`, `from`, and `priority`, and `default_reason`, the text used when a rule has no reason. Blocks from grants that only other devices hold show under Peers.
 
 `/healthz` returns 200 without a login, for proxy health checks.
 
@@ -454,6 +495,8 @@ Metrics:
 | `tsdnsproxy_rule_upstream_errors_total` | upstream asks per rule where every upstream failed |
 | `tsdnsproxy_rule_upstream_duration_seconds` | upstream time per rule |
 | `tsdnsproxy_callers` | client IPs seen in the last 5 minutes, up to 10000 |
+| `tsdnsproxy_rules_invalid` | distinct bad rules in the grants reaching this node, by `reason`: `invalid` (dropped) or `unknown_field` (field ignored). Refreshed every minute and correct right after a restart |
+| `tsdnsproxy_peerapi_acl_checks_total` | PeerAPI queries checked against port 53 access, by `mode` (`log` or `enforce`) and `result` (`allowed` or `denied`) |
 
 The per-rule metrics have a `rule` label (the matching key, `default` when nothing matched, or `other` past `-metrics-rule-limit`) and a `kind` label: `forward`, `rewrite`, `4via6`, `authoritative`, `zone`, `static`, `ipnames`, `nxdomain`, `service`, `default`, or `refuse`.
 
@@ -500,6 +543,8 @@ Shown in `-help`:
 
 Setting a flag or environment variable that was removed in 1.2.1 stops startup. The error names the replacement. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
+An unknown `TSDNSPROXY_` variable logs a warning at startup. `-unknown-env=reject` stops startup instead. Variables Kubernetes injects for Services named `tsdnsproxy*` are ignored. `tsdnsproxy check-config [flags]` runs the same checks as startup, rejects unknown variables, reads `-rules-file`, and exits without starting.
+
 Images are `ghcr.io/rajsinghtech/tsdnsproxy:<version>` with no leading `v`. Each release also moves `latest`.
 
 ### Advanced flags
@@ -535,6 +580,10 @@ Shown only in `-help-all`:
 | `-detach-whois` | `TSDNSPROXY_DETACH_WHOIS` | `false` |
 | `-normalize-queries` | `TSDNSPROXY_NORMALIZE_QUERIES` | `false` |
 | `-detach-cache-load` | `TSDNSPROXY_DETACH_CACHE_LOAD` | `false` |
+| `-unknown-env` | `TSDNSPROXY_UNKNOWN_ENV` | `warn` |
+| `-refuse-default-upstream` | `TSDNSPROXY_REFUSE_DEFAULT_UPSTREAM` | `false` |
+| `-last-good-per-rule` | `TSDNSPROXY_LAST_GOOD_PER_RULE` | `false` |
+| `-peerapi-acl` | `TSDNSPROXY_PEERAPI_ACL` | `log` |
 
 ## Development
 

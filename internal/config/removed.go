@@ -20,7 +20,7 @@ type removedSetting struct {
 // dropped without notice.
 var removedSettings = []removedSetting{
 	{"service", "use svc:<name> in -listen-addrs", "TSDNSPROXY_SERVICE", "use svc:<name> in TSDNSPROXY_LISTEN_ADDRS"},
-	{"accept-routes", "use tailnet:// on the upstreams that need subnet routes", "TSDNSPROXY_ACCEPT_ROUTES", "use tailnet:// on the upstreams that need subnet routes"},
+	{"accept-routes", "subnet routes are always accepted", "TSDNSPROXY_ACCEPT_ROUTES", "subnet routes are always accepted"},
 	{"dial", "use direct:// or tailnet:// on each upstream", "TSDNSPROXY_DIAL", "use direct:// or tailnet:// on each upstream"},
 	{"dns-cache", "use -cache-size=0", "TSDNSPROXY_DNS_CACHE", "use TSDNSPROXY_CACHE_SIZE=0"},
 	{"serve-stale-client-timeout", "it is fixed at 1.8s", "TSDNSPROXY_SERVE_STALE_CLIENT_TIMEOUT", "it is fixed at 1.8s"},

@@ -168,6 +168,11 @@ func soaRecord(name dnsmessage.Name, ttl uint32, soa dnsmessage.SOAResource) dns
 }
 
 func ipNamesStatus(query *dnsmessage.Message, rcode dnsmessage.RCode, answers, authorities []dnsmessage.Resource) ([]byte, error) {
+	return authStatus(query, rcode, answers, authorities, nil)
+}
+
+// authStatus is an authoritative response with the given sections.
+func authStatus(query *dnsmessage.Message, rcode dnsmessage.RCode, answers, authorities, additionals []dnsmessage.Resource) ([]byte, error) {
 	resp := dnsmessage.Message{
 		Header: dnsmessage.Header{
 			ID:                 query.ID,
@@ -181,6 +186,7 @@ func ipNamesStatus(query *dnsmessage.Message, rcode dnsmessage.RCode, answers, a
 		Questions:   query.Questions,
 		Answers:     answers,
 		Authorities: authorities,
+		Additionals: additionals,
 	}
 	return resp.Pack()
 }

@@ -83,24 +83,6 @@ func TestParseEndpoint(t *testing.T) {
 	}
 }
 
-func TestExplicitTailnet(t *testing.T) {
-	no, err := ExplicitTailnet(nil)
-	if err != nil || no {
-		t.Fatalf("empty = %v %v", no, err)
-	}
-	no, err = ExplicitTailnet([]string{"10.0.0.53:53", "direct://10.0.0.53:53"})
-	if err != nil || no {
-		t.Fatalf("bare and direct = %v %v", no, err)
-	}
-	yes, err := ExplicitTailnet([]string{"10.0.0.53:53", "tailnet://10.0.0.53:53"})
-	if err != nil || !yes {
-		t.Fatalf("prefix = %v %v", yes, err)
-	}
-	if _, err := ExplicitTailnet([]string{"nope://10.0.0.53"}); err == nil {
-		t.Fatal("expected parse error")
-	}
-}
-
 func TestDialSelectionUsesTCPAndUDP(t *testing.T) {
 	direct := &recordDialer{}
 	tailnet := &recordDialer{}
@@ -164,76 +146,6 @@ func TestBareDefaultUsesTailnetDialer(t *testing.T) {
 	}
 	if got := tailnet.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
 		t.Fatalf("tailnet calls = %v", got)
-	}
-}
-
-func TestEnsuringDialerRetriesUntilReady(t *testing.T) {
-	inner := &recordDialer{}
-	var calls int
-	d := NewEnsuringDialer(inner, func(context.Context) error {
-		calls++
-		if calls == 1 {
-			return errors.New("routes down")
-		}
-		return nil
-	})
-	if _, err := d.Dial(context.Background(), "tcp", "10.0.0.53:53"); err == nil || !strings.Contains(err.Error(), "routes down") {
-		t.Fatalf("first dial = %v", err)
-	}
-	if len(inner.calls()) != 0 {
-		t.Fatalf("inner dialed before routes were ready: %v", inner.calls())
-	}
-	conn, err := d.Dial(context.Background(), "udp", "10.0.0.53:53")
-	if err == nil || conn != nil {
-		t.Fatal("inner dialer is configured to fail")
-	}
-	if calls != 2 {
-		t.Fatalf("ensure calls = %d", calls)
-	}
-	if _, err := d.Dial(context.Background(), "tcp", "10.0.0.53:53"); err == nil {
-		t.Fatal("expected inner failure")
-	}
-	if calls != 2 {
-		t.Fatalf("ensure ran again after success: %d", calls)
-	}
-	if got := inner.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
-		t.Fatalf("inner calls = %v", got)
-	}
-}
-
-func TestExplicitTailnetUsesRouteDialer(t *testing.T) {
-	plain := &recordDialer{}
-	routes := &recordDialer{}
-	m, err := NewManager(nil, Dialers{
-		Direct:        &recordDialer{},
-		Tailnet:       plain,
-		TailnetRoutes: routes,
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-
-	backends, err := m.CreateBackends([]string{"10.0.0.53:53", "tailnet://10.0.0.53:53"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if backends[0].String() != "10.0.0.53:53" || backends[1].String() != "tailnet://10.0.0.53:53" {
-		t.Fatalf("labels = %s %s", backends[0].String(), backends[1].String())
-	}
-	ctx := context.Background()
-	q := make([]byte, 12)
-	if _, err := backends[0].Query(ctx, q); err == nil {
-		t.Fatal("expected dial error")
-	}
-	if _, err := backends[1].Query(ctx, q); err == nil {
-		t.Fatal("expected dial error")
-	}
-	if got := plain.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
-		t.Fatalf("plain tailnet calls = %v", got)
-	}
-	if got := routes.calls(); !sameCalls(got, []string{"udp 10.0.0.53:53", "tcp 10.0.0.53:53"}) {
-		t.Fatalf("route dialer calls = %v", got)
 	}
 }
 

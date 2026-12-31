@@ -29,6 +29,10 @@ type Status struct {
 	// reach the node. FileRules is the number of rules in the rules file.
 	GrantRules int
 	FileRules  int
+	// InvalidRules and UnknownFieldRules count distinct grant rules that
+	// fail to parse or carry an unknown field.
+	InvalidRules      int
+	UnknownFieldRules int
 }
 
 // Checker reads this node's packet filter and warns while no grant for the
@@ -54,6 +58,8 @@ type Checker struct {
 	checked    bool
 	granted    bool
 	grantRules int
+	invalid    int
+	unknown    int
 	warned     bool
 	lastWarn   time.Time
 }
@@ -74,6 +80,8 @@ func (c *Checker) Status() Status {
 	st.Checked = c.checked
 	st.Granted = c.granted
 	st.GrantRules = c.grantRules
+	st.InvalidRules = c.invalid
+	st.UnknownFieldRules = c.unknown
 	c.mu.Unlock()
 	return st
 }
@@ -115,7 +123,8 @@ func (c *Checker) Check(ctx context.Context) {
 		}
 		return
 	}
-	found, n := c.Parser.FilterGrants(rules)
+	scan := c.Parser.ScanFilter(rules)
+	found, n := scan.Found, scan.Rules
 	now := c.clock()
 
 	c.mu.Lock()
@@ -124,6 +133,7 @@ func (c *Checker) Check(ctx context.Context) {
 	c.checked = true
 	c.granted = found
 	c.grantRules = n
+	c.invalid, c.unknown = scan.Invalid, scan.Unknown
 	warn := false
 	recovered := false
 	switch {

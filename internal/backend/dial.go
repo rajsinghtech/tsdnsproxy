@@ -1,11 +1,9 @@
 package backend
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"strings"
-	"sync"
 )
 
 // DialMode selects how a backend address is dialed.
@@ -27,13 +25,11 @@ type Endpoint struct {
 	Explicit bool
 }
 
-// Dialers holds the host and tailnet dialers. A bare address uses Tailnet.
-// TailnetRoutes is used only for an explicit tailnet:// address, so a bare
-// address does not turn on subnet routes.
+// Dialers holds the host and tailnet dialers. A bare address and a
+// tailnet:// address both use Tailnet, and direct:// uses Direct.
 type Dialers struct {
-	Direct        DNSDialer
-	Tailnet       DNSDialer
-	TailnetRoutes DNSDialer
+	Direct  DNSDialer
+	Tailnet DNSDialer
 }
 
 // ParseEndpoint reads one backend address.
@@ -72,24 +68,6 @@ func ParseEndpoint(raw string, def DialMode) (Endpoint, error) {
 	return Endpoint{Addr: normalized, Mode: mode, Explicit: explicit}, nil
 }
 
-// ExplicitTailnet reports whether any address uses the tailnet:// scheme.
-// A bare address does not count, even when the default dial mode is tailnet.
-func ExplicitTailnet(servers []string) (bool, error) {
-	for _, raw := range servers {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		ep, err := ParseEndpoint(raw, DialDirect)
-		if err != nil {
-			return false, err
-		}
-		if ep.Explicit && ep.Mode == DialTailnet {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 func normalizeAddr(addr string) (string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -108,42 +86,4 @@ func normalizeAddr(addr string) (string, error) {
 // HostDialer dials through the host network.
 func HostDialer() DNSDialer {
 	return netDialer{}
-}
-
-// NewEnsuringDialer runs ensure before the first successful dial.
-// Later dials skip ensure. A failed ensure is tried again on the next dial.
-func NewEnsuringDialer(inner DNSDialer, ensure func(context.Context) error) DNSDialer {
-	return &ensureDialer{inner: inner, ensure: ensure}
-}
-
-type ensureDialer struct {
-	inner  DNSDialer
-	ensure func(context.Context) error
-	mu     sync.Mutex
-	ready  bool
-}
-
-func (d *ensureDialer) Dial(ctx context.Context, network, address string) (net.Conn, error) {
-	if err := d.prepare(ctx); err != nil {
-		return nil, err
-	}
-	if d.inner == nil {
-		return nil, fmt.Errorf("tailnet dialer is not configured")
-	}
-	return d.inner.Dial(ctx, network, address)
-}
-
-func (d *ensureDialer) prepare(ctx context.Context) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.ready {
-		return nil
-	}
-	if d.ensure != nil {
-		if err := d.ensure(ctx); err != nil {
-			return err
-		}
-	}
-	d.ready = true
-	return nil
 }
