@@ -26,7 +26,7 @@ Migration steps for each item are in the [release notes](docs/releases/1.3.0.md)
   - `-validate-replies` (`TSDNSPROXY_VALIDATE_REPLIES`) sends a random ID per upstream attempt, requires the reply's question to match, ignores mismatched UDP replies, and follows only the CNAME chain from the name asked.
   - `-require-whois` (`TSDNSPROXY_REQUIRE_WHOIS`) answers SERVFAIL when the whois lookup for a tailnet client fails and grants apply.
   - `-normalize-queries` (`TSDNSPROXY_NORMALIZE_QUERIES`) sends upstream a query with RD set, the standard opcode, and an EDNS record of its own, and answers NOTIMP to other opcodes.
-- Regression tests for 4via6 upstream failures, a cached-query benchmark, and an integration test on an in-process tailnet covering grants, subnet routes and PeerAPI.
+- Regression tests for 4via6 upstream failures, a cached-query benchmark, an integration test on an in-process tailnet covering grants, subnet routes and PeerAPI, and an end-to-end test that runs the whole proxy.
 - `-log-unmatched` (`TSDNSPROXY_LOG_UNMATCHED`, default off) periodically logs the top unmatched names with their counts and without callers.
 - A `translateid` rule can set `forwardtypes` to any of `SRV`, `TXT` and `MX` to answer those types from its upstream. Address records are stripped, and HTTPS and SVCB stay suppressed. Lookup on the status page accepts `SRV`.
 - A rule can set `exact` to match only its own name, and `strictfilter` to drop addresses outside `allowips` or inside `denyips` instead of passing them through. Both default to off. Older releases ignore them in an ACL grant.
