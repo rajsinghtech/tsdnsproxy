@@ -1,5 +1,9 @@
 # tsdnsproxy
 
+[![CI/CD](https://github.com/rajsinghtech/tsdnsproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/rajsinghtech/tsdnsproxy/actions/workflows/ci.yml)
+[![Go version](https://img.shields.io/github/go-mod/go-version/rajsinghtech/tsdnsproxy)](https://github.com/rajsinghtech/tsdnsproxy/blob/main/go.mod)
+[![License: MIT](https://img.shields.io/github/license/rajsinghtech/tsdnsproxy)](LICENSE)
+
 tsdnsproxy is a DNS server that runs as its own node on your tailnet. Each client gets answers based on the ACL grants it holds (or a rules file), so you can send a private zone to a resolver behind a subnet router, rewrite names, or hand out 4via6 addresses for overlapping sites.
 
 It is a community project, not an official Tailscale product.
@@ -181,6 +185,31 @@ More in [docs/troubleshooting.md](docs/troubleshooting.md).
 Everything below is detail. You don't need it to get started.
 
 ### How a query is handled
+
+```mermaid
+flowchart TD
+    C["Tailnet client"] -->|"UDP or TCP port 53"| L["Listeners on the node's tailnet addresses"]
+    C -->|"TCP only"| S["Tailscale Service listener (svc:)"]
+    C -->|"MagicDNS DNS-over-HTTPS"| P["PeerAPI /dns-query"]
+    L --> H["handleQuery: parse, one question, rate limit, worker pool"]
+    S --> H
+    P --> H
+    H --> W["Whois: identify the client"]
+    W --> R["Rules for that client: grants under the cap name, plus the rules file"]
+    R --> K["Answer cache, shared by clients with the same rules"]
+    K -->|hit or stale| A
+    K -->|miss| M["Longest matching domain"]
+    M -->|"no rule"| D["Default upstreams, or REFUSED with -unmatched=refuse"]
+    M -->|"static or ipnames"| X["Answer from config"]
+    M -->|"service"| V["Tailscale Service VIPs"]
+    M -->|"forward, rewrite, zone, or 4via6"| U["Upstreams: bare address via tsnet, tailnet://, or direct://"]
+    D --> A["Response: on UDP, set TC if it does not fit"]
+    X --> A
+    V --> A
+    U --> A
+    A --> C
+    H -.-> MET["Metrics, query log, status page"]
+```
 
 1. Find out who's asking. On the tailnet, whois gives the node, user, and capabilities. MagicDNS sometimes sends DNS-over-HTTPS to the node's PeerAPI instead of port 53. Both are handled the same.
 2. Load that client's rules: grants under `-cap-name`, plus the rules file.
