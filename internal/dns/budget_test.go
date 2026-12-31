@@ -54,3 +54,27 @@ func TestQueryBudgetWithoutManager(t *testing.T) {
 		t.Fatalf("budget %v", got)
 	}
 }
+
+func TestQueryBudgetCap(t *testing.T) {
+	mgr, err := backend.NewManager([]string{"192.0.2.53"}, backend.Dialers{Tailnet: backend.HostDialer()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	s := &Server{BackendMgr: mgr, GrantParser: grants.NewParser()}
+	rules, err := grants.ParseRules([]byte(`{
+	  "zone.example.com": {"dns": ["192.0.2.1:53"], "translateid": 1, "zone": {"timeout": "3s"}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgs := []grants.GrantConfig{rules}
+	for _, limit := range []time.Duration{500 * time.Millisecond, 2 * time.Second} {
+		mgr.SetOptions(backend.Options{Budget: limit})
+		for _, name := range []string{"app.example.com.", "app.zone.example.com."} {
+			if got := s.queryBudget(name, cfgs); got != limit {
+				t.Errorf("%s: budget %v, want %v", name, got, limit)
+			}
+		}
+	}
+}

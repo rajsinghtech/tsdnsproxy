@@ -91,6 +91,26 @@ type Server struct {
 	// fails or is slow (RFC 8767). Zero turns it off.
 	ServeStale time.Duration
 
+	// TranslateSOA adds a synthetic SOA to an answer that translation left
+	// empty, so the answer cache can keep it.
+	TranslateSOA bool
+	// ValidateReplies uses only the upstream records reached through the
+	// CNAME chain from the name that was asked.
+	ValidateReplies bool
+	// RequireWhois answers SERVFAIL to a tailnet address whose whois lookup
+	// fails, unless the rules file alone decides the answer.
+	RequireWhois bool
+	// DetachWhois runs a shared whois lookup on its own context.
+	DetachWhois bool
+	// NormalizeQueries sends upstream a query built from the question and
+	// the DNSSEC bits in the cache key, and answers NOTIMP to other opcodes.
+	NormalizeQueries bool
+	// DetachCacheLoad runs a shared answer cache load on its own context.
+	DetachCacheLoad bool
+
+	// isTailnet overrides the tailnet address check when set.
+	isTailnet func(netip.Addr) bool
+
 	// OnQuery receives a redacted record of each answered question. It may be nil.
 	OnQuery func(ui.Query)
 	// LogQueries writes each query line at info with the caller identity,
@@ -537,6 +557,7 @@ func (s *Server) ensureRuntime() {
 			s.answers = newAnswerCache(s.AnswerCacheSize, s.AnswerMinTTL, s.AnswerMaxTTL, s.Metrics)
 			s.answers.staleFor = s.ServeStale
 			s.answers.staleWait = constants.DefaultServeStaleClientTimeout
+			s.answers.detach = s.DetachCacheLoad
 		}
 	})
 }
@@ -602,7 +623,13 @@ func (s *Server) queryBudget(qname string, cfgs []grants.GrantConfig) time.Durat
 		}
 		d = budgeter.QueryBudget(grant.UpstreamPolicy(), servers)
 	}
-	return min(max(d, constants.MinQueryTimeout), constants.MaxQueryTimeout)
+	d = min(max(d, constants.MinQueryTimeout), constants.MaxQueryTimeout)
+	if capped, ok := s.BackendMgr.(interface{ BudgetCap() time.Duration }); ok {
+		if limit := capped.BudgetCap(); limit > 0 && d > limit {
+			return limit
+		}
+	}
+	return d
 }
 
 func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Addr, packet []byte, via string) {
@@ -826,13 +853,23 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	if lc == nil {
 		return nil, fmt.Errorf("no local client")
 	}
-	whois, err := s.WhoisCache.GetOrSet(host, func() (*apitype.WhoIsResponse, error) {
-		// Perform whois lookup with timeout
-		whoisCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return lc.WhoIs(whoisCtx, host)
-	})
+	var whois *apitype.WhoIsResponse
+	if s.DetachWhois {
+		whois, err = s.WhoisCache.GetOrSetDetached(ctx, host, 5*time.Second, func(whoisCtx context.Context) (*apitype.WhoIsResponse, error) {
+			return lc.WhoIs(whoisCtx, host)
+		})
+	} else {
+		whois, err = s.WhoisCache.GetOrSet(host, func() (*apitype.WhoIsResponse, error) {
+			// Perform whois lookup with timeout
+			whoisCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return lc.WhoIs(whoisCtx, host)
+		})
+	}
 	if err != nil {
+		if s.RequireWhois && (!hasRules || !s.RulesOnly) && s.tailnetSource(host) {
+			return nil, fmt.Errorf("whois %s: %w", host, err)
+		}
 		if hasRules {
 			s.Logf("[v] whois failed for %s (%v), using rules file", host, err)
 			s.notePeer(host, nil, nil, "rules", s.RulesOnly)
@@ -891,6 +928,19 @@ func (s *Server) getGrantsForSource(ctx context.Context, addr string) ([]grants.
 	s.Logf("[v] merging rules file with %d grant configs for %s", len(parsed), identity)
 	s.notePeer(host, whois, parsed, "grant", false)
 	return grants.ApplyRules(fileRules, parsed, false), nil
+}
+
+// tailnetSource reports whether host is a tailnet address.
+func (s *Server) tailnetSource(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap().WithZone("")
+	if s.isTailnet != nil {
+		return s.isTailnet(ip)
+	}
+	return inTailnetRange(ip)
 }
 
 func (s *Server) fileRules() (grants.GrantConfig, bool) {
@@ -1026,6 +1076,22 @@ func sourceAddr(addr net.Addr) netip.Addr {
 // The cached bytes are the message after rewrite and 4via6 synthesis, before UDP truncation.
 // A refresh may run after the query returns, so the load uses its own copy of the query.
 func (s *Server) resolveCached(ctx context.Context, query *dnsmessage.Message, grantConfigs []grants.GrantConfig, src netip.Addr) ([]byte, cacheResult, error) {
+	if s == nil || !s.NormalizeQueries {
+		return s.resolveShared(ctx, query, grantConfigs, src)
+	}
+	// The opcode is not in the cache key, so other opcodes stop here.
+	if query.OpCode != 0 {
+		raw, err := notImplementedResponse(query)
+		return raw, cacheMiss, err
+	}
+	raw, res, err := s.resolveShared(ctx, query, grantConfigs, src)
+	if err == nil && len(raw) >= dnsHeaderSize {
+		raw = echoRecursionDesired(raw, query.RecursionDesired)
+	}
+	return raw, res, err
+}
+
+func (s *Server) resolveShared(ctx context.Context, query *dnsmessage.Message, grantConfigs []grants.GrantConfig, src netip.Addr) ([]byte, cacheResult, error) {
 	if s == nil || s.answers == nil {
 		raw, err := s.processQuery(ctx, query, grantConfigs, src)
 		return raw, cacheMiss, err
@@ -1204,12 +1270,16 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 	}
 
 	found := false
+	var upstreamTTL uint32
 	for _, ans := range upstream.Answers {
 		ttl := ans.Header.TTL
 		switch body := ans.Body.(type) {
 		case *dnsmessage.AResource:
 			if askType != dnsmessage.TypeA {
 				continue
+			}
+			if !found || ttl < upstreamTTL {
+				upstreamTTL = ttl
 			}
 			found = true
 			ip := netip.AddrFrom4(body.A)
@@ -1242,6 +1312,9 @@ func (s *Server) handleAuthoritative4via6(ctx context.Context, query *dnsmessage
 	}
 	if !found {
 		response.Authorities = soaRecords(upstream.Authorities)
+	} else if s.TranslateSOA && len(response.Answers) == 0 {
+		s.Logf("[v] authoritative %s %v: empty answer with synthetic SOA", question.Name, question.Type)
+		return staticNODATA(query, staticZone(domain), upstreamTTL)
 	}
 	s.Logf("[v] authoritative %s %v: %d answers", question.Name, question.Type, len(response.Answers))
 	return response.Pack()
@@ -1281,7 +1354,119 @@ func (s *Server) authoritativeAsk(ctx context.Context, queryDomain, grantDomain 
 	if err := resp.Unpack(respRaw); err != nil {
 		return nil, fmt.Errorf("unpack response for %s: %w", target, err)
 	}
+	if s.ValidateReplies {
+		if err := keepChain(query.Questions[0], &resp); err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", target, err)
+		}
+	}
 	return &resp, nil
+}
+
+// maxCNAMEChain bounds the CNAME hops followed in one reply.
+const maxCNAMEChain = 16
+
+// keepChain drops the answers in a successful resp that the CNAME chain from
+// q does not reach. It keeps each CNAME on the chain, the address records at
+// its end, and other record types owned by a name on the chain. A loop or an
+// overlong chain is an error.
+func keepChain(q dnsmessage.Question, resp *dnsmessage.Message) error {
+	if resp.RCode != dnsmessage.RCodeSuccess {
+		return nil
+	}
+	owned := func(rr dnsmessage.Resource, name dnsmessage.Name) bool {
+		return rr.Header.Class == q.Class && backend.SameName(rr.Header.Name, name)
+	}
+	var kept []dnsmessage.Resource
+	name := q.Name
+	seen := []dnsmessage.Name{name}
+	for {
+		next, hop := dnsmessage.Name{}, false
+		for _, rr := range resp.Answers {
+			cname, ok := rr.Body.(*dnsmessage.CNAMEResource)
+			if ok && owned(rr, name) {
+				kept = append(kept, rr)
+				next, hop = cname.CNAME, true
+				break
+			}
+		}
+		if !hop {
+			break
+		}
+		for _, prior := range seen {
+			if backend.SameName(prior, next) {
+				return fmt.Errorf("CNAME loop at %s", next)
+			}
+		}
+		if len(seen) > maxCNAMEChain {
+			return fmt.Errorf("CNAME chain is longer than %d", maxCNAMEChain)
+		}
+		seen = append(seen, next)
+		name = next
+	}
+	for _, rr := range resp.Answers {
+		switch rr.Header.Type {
+		case dnsmessage.TypeCNAME:
+		case dnsmessage.TypeA, dnsmessage.TypeAAAA:
+			if rr.Header.Type == q.Type && owned(rr, name) {
+				kept = append(kept, rr)
+			}
+		default:
+			for _, hop := range seen {
+				if owned(rr, hop) {
+					kept = append(kept, rr)
+					break
+				}
+			}
+		}
+	}
+	resp.Answers = kept
+	return nil
+}
+
+// upstreamQuery is the message sent upstream for query. With
+// NormalizeQueries it holds only the ID, the question, RD set, the CD bit,
+// and an OPT record of its own that carries the DO bit.
+func (s *Server) upstreamQuery(query *dnsmessage.Message) *dnsmessage.Message {
+	if !s.NormalizeQueries {
+		return query
+	}
+	opt := dnsmessage.Resource{Body: &dnsmessage.OPTResource{}}
+	_ = opt.Header.SetEDNS0(defaultMaxUDP, dnsmessage.RCodeSuccess, queryDO(query))
+	return &dnsmessage.Message{
+		Header: dnsmessage.Header{
+			ID:               query.ID,
+			OpCode:           0,
+			RecursionDesired: true,
+			CheckingDisabled: query.CheckingDisabled,
+		},
+		Questions:   append([]dnsmessage.Question(nil), query.Questions...),
+		Additionals: []dnsmessage.Resource{opt},
+	}
+}
+
+// echoRecursionDesired returns raw with the RD bit set to rd.
+func echoRecursionDesired(raw []byte, rd bool) []byte {
+	const bit = 0x01
+	if (raw[2]&bit != 0) == rd {
+		return raw
+	}
+	out := append([]byte(nil), raw...)
+	out[2] ^= bit
+	return out
+}
+
+func notImplementedResponse(query *dnsmessage.Message) ([]byte, error) {
+	resp := dnsmessage.Message{
+		Header: dnsmessage.Header{
+			ID:               query.ID,
+			Response:         true,
+			OpCode:           query.OpCode,
+			RecursionDesired: query.RecursionDesired,
+			RCode:            dnsmessage.RCodeNotImplemented,
+		},
+		Questions: query.Questions,
+	}
+	return resp.Pack()
 }
 
 // soaRecords returns the SOA records in rs, so a negative answer can be cached.
@@ -1383,7 +1568,7 @@ func (s *Server) rewriteQuery(query *dnsmessage.Message, targetDomain, rewriteDo
 // Translating rules never reach it: processQuery answers them authoritatively.
 func (s *Server) forwardQuery(ctx context.Context, query *dnsmessage.Message, backends []backend.Backend, grant *grants.DNSGrant, originalName dnsmessage.Name) ([]byte, error) {
 	// Pack query for forwarding
-	queryBytes, err := query.Pack()
+	queryBytes, err := s.upstreamQuery(query).Pack()
 	if err != nil {
 		return nil, fmt.Errorf("pack query: %w", err)
 	}

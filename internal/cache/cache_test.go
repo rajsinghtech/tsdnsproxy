@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -473,3 +474,70 @@ func BenchmarkCacheGetOrSet(b *testing.B) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestGetOrSetDetachedSurvivesCanceledCaller(t *testing.T) {
+	c := New[string, string](time.Minute)
+	defer c.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	load := func(ctx context.Context) (string, error) {
+		calls.Add(1)
+		close(started)
+		<-release
+		if _, ok := ctx.Deadline(); !ok {
+			return "", errors.New("load has no deadline")
+		}
+		return "value", ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.GetOrSetDetached(ctx, "k", time.Minute, load)
+		first <- err
+	}()
+	<-started
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first caller: %v", err)
+	}
+	second := make(chan string, 1)
+	go func() {
+		v, _ := c.GetOrSetDetached(context.Background(), "k", time.Minute, load)
+		second <- v
+	}()
+	close(release)
+	if v := <-second; v != "value" {
+		t.Fatalf("second caller got %q", v)
+	}
+	if v, err := c.GetOrSetDetached(context.Background(), "k", time.Minute, load); v != "value" || err != nil {
+		t.Fatalf("cached %q %v", v, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("loader ran %d times", calls.Load())
+	}
+}
+
+func TestGetOrSetDetachedFailures(t *testing.T) {
+	c := New[string, string](time.Minute)
+	defer c.Close()
+	boom := errors.New("boom")
+	if _, err := c.GetOrSetDetached(context.Background(), "k", time.Minute, func(context.Context) (string, error) {
+		return "", boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := c.GetOrSetDetached(context.Background(), "k", time.Minute, func(context.Context) (string, error) {
+		panic("boom")
+	}); err == nil {
+		t.Fatal("a panicking loader returned no error")
+	}
+	if _, err := c.GetOrSetDetached(context.Background(), "k", 20*time.Millisecond, func(ctx context.Context) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if c.Len() != 0 {
+		t.Fatal("a failure was cached")
+	}
+}

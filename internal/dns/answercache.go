@@ -94,6 +94,8 @@ type answerCache struct {
 	// staleWait is how long a query waits on a refresh before it gets the
 	// stale answer. Zero waits for the refresh to finish or fail.
 	staleWait time.Duration
+	// detach runs a shared load on a context the first caller cannot cancel.
+	detach bool
 
 	mu      sync.Mutex
 	items   map[answerKey]*answerEntry
@@ -274,7 +276,13 @@ func (c *answerCache) resolve(ctx context.Context, q *dnsmessage.Message, key an
 		c.finish(key, f, nil, time.Time{}, fmt.Errorf("answer cache panic: %v", rec))
 		panic(rec)
 	}()
-	raw, err := load(ctx)
+	loadCtx := ctx
+	if c.detach {
+		var cancel context.CancelFunc
+		loadCtx, cancel = detachContext(ctx)
+		defer cancel()
+	}
+	raw, err := load(loadCtx)
 	panicked = false
 	if err != nil {
 		c.rememberFailure(key, f, err)

@@ -35,6 +35,14 @@ var advancedFlags = map[string]bool{
 	"ui-proxy-name-header":   true,
 	"ui-proxy-groups-header": true,
 	"metrics-rule-limit":     true,
+	"upstream-budget":        true,
+	"failover-on-rcode":      true,
+	"translate-soa":          true,
+	"validate-replies":       true,
+	"require-whois":          true,
+	"detach-whois":           true,
+	"normalize-queries":      true,
+	"detach-cache-load":      true,
 }
 
 // helpArg reports whether args ask for help, and for which flags.

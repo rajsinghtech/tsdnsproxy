@@ -3,6 +3,8 @@ package backend
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
@@ -53,6 +55,31 @@ type Manager struct {
 	logf            func(format string, args ...any)
 	recorder        Recorder
 	policy          Policy
+	opts            Options
+}
+
+// Options are opt-in behaviors of a Manager. The zero value keeps the defaults.
+type Options struct {
+	// RCodeFailover tries the next backend after a SERVFAIL or REFUSED reply.
+	RCodeFailover bool
+	// Budget caps the total time of one Query call. Zero means no cap.
+	Budget time.Duration
+	// ValidateReplies sends a random ID with each attempt and requires the
+	// reply to carry the question that was asked.
+	ValidateReplies bool
+}
+
+// SetOptions installs o. Call it before the manager serves queries.
+func (m *Manager) SetOptions(o Options) {
+	if m == nil {
+		return
+	}
+	m.opts = o
+	for _, b := range m.defaultBackends {
+		if u, ok := b.(*UDPBackend); ok {
+			u.validate = o.ValidateReplies
+		}
+	}
 }
 
 // Recorder receives upstream failure counts. It may be nil.
@@ -139,7 +166,16 @@ func (m *Manager) QueryBudget(p Policy, servers int) time.Duration {
 	if servers <= 0 {
 		servers = 1
 	}
-	return eff.Timeout * time.Duration(eff.Retries+1) * time.Duration(servers)
+	budget := eff.Timeout * time.Duration(eff.Retries+1) * time.Duration(servers)
+	if m.opts.Budget > 0 && budget > m.opts.Budget {
+		return m.opts.Budget
+	}
+	return budget
+}
+
+// BudgetCap is the cap set through Options.Budget. Zero means no cap.
+func (m *Manager) BudgetCap() time.Duration {
+	return m.opts.Budget
 }
 
 // Query tries backends in order until one answers.
@@ -157,21 +193,68 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 	p := m.effectivePolicy(ctx)
 	order := m.healthOrder(backends)
 
+	if m.opts.Budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.opts.Budget)
+		defer cancel()
+	}
+
 	var lastErr error
 	failed := make(map[string]bool, len(order))
+	// errReply is the first SERVFAIL or REFUSED reply, returned when no
+	// backend does better. replied holds the backends that sent one.
+	var errReply []byte
+	var errFrom string
+	var replied map[string]bool
+	giveUp := func() ([]byte, error) {
+		if errReply != nil {
+			noteUpstream(ctx, errFrom)
+			return errReply, nil
+		}
+		return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
+	}
 	for pass := 0; pass <= p.Retries; pass++ {
+		if len(replied) > 0 && len(replied) >= len(order) {
+			break
+		}
 		for _, backend := range order {
 			if err := ctx.Err(); err != nil {
 				if lastErr == nil {
 					lastErr = err
 				}
-				return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
+				return giveUp()
 			}
 			name := backend.String()
+			if replied[name] {
+				continue
+			}
 			m.logf("[v] trying backend: %s (pass %d)", name, pass+1)
+			// shortened is set when the budget cap leaves this attempt
+			// less than its own timeout.
+			var cutAt time.Time
+			if m.opts.Budget > 0 {
+				if dl, ok := ctx.Deadline(); ok && time.Until(dl) < p.Timeout {
+					cutAt = dl
+				}
+			}
 			attemptCtx, cancel := context.WithTimeout(ctx, p.Timeout)
-			resp, err := backend.Query(attemptCtx, query)
+			resp, err := m.attempt(attemptCtx, backend, query)
 			cancel()
+			cutShort := !cutAt.IsZero() && (ctx.Err() != nil || !time.Now().Before(cutAt))
+			if err == nil && m.opts.RCodeFailover && failoverRCode(resp) {
+				// The backend is reachable and may fail only for this
+				// name, so its backoff state is left as it is.
+				m.logf("[v] backend %s answered rcode %d, trying the next backend", name, resp[3]&0x0f)
+				if m.recorder != nil {
+					m.recorder.UpstreamError(name)
+				}
+				if replied == nil {
+					replied = make(map[string]bool, len(order))
+					errReply, errFrom = resp, name
+				}
+				replied[name] = true
+				continue
+			}
 			if err == nil {
 				m.markHealthy(name)
 				m.logf("[v] backend %s succeeded", name)
@@ -183,13 +266,102 @@ func (m *Manager) Query(ctx context.Context, backends []Backend, query []byte) (
 			if m.recorder != nil {
 				m.recorder.UpstreamError(name)
 			}
+			if cutShort {
+				continue
+			}
 			if !failed[name] {
 				failed[name] = true
 				m.markUnhealthy(name)
 			}
 		}
 	}
-	return nil, fmt.Errorf("all backends failed, last error: %w", lastErr)
+	return giveUp()
+}
+
+// attempt runs one exchange with backend. With ValidateReplies the exchange
+// uses a fresh random ID, and the reply gets the caller's ID back.
+func (m *Manager) attempt(ctx context.Context, backend Backend, query []byte) ([]byte, error) {
+	if !m.opts.ValidateReplies || len(query) < 12 {
+		return backend.Query(ctx, query)
+	}
+	sent := append([]byte(nil), query...)
+	binary.BigEndian.PutUint16(sent, RandomID())
+	resp, err := backend.Query(ctx, sent)
+	if err != nil {
+		return nil, err
+	}
+	if !validDNSResponse(sent, resp) || !QuestionMatches(sent, resp) {
+		return nil, fmt.Errorf("response from %s does not match the query", backend)
+	}
+	resp = append([]byte(nil), resp...)
+	copy(resp[:2], query[:2])
+	return resp, nil
+}
+
+// failoverRCode reports whether resp is SERVFAIL or REFUSED.
+func failoverRCode(resp []byte) bool {
+	if len(resp) < 12 {
+		return false
+	}
+	switch dnsmessage.RCode(resp[3] & 0x0f) {
+	case dnsmessage.RCodeServerFailure, dnsmessage.RCodeRefused:
+		return true
+	}
+	return false
+}
+
+// RandomID returns an unpredictable DNS message ID.
+func RandomID() uint16 {
+	var b [2]byte
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint16(b[:])
+}
+
+// QuestionMatches reports whether resp answers the single question in query.
+// Names compare without regard to ASCII case. An error reply may leave the
+// question out when it carries no answers.
+func QuestionMatches(query, resp []byte) bool {
+	var qp, rp dnsmessage.Parser
+	if _, err := qp.Start(query); err != nil {
+		return false
+	}
+	want, err := qp.AllQuestions()
+	if err != nil || len(want) != 1 {
+		return false
+	}
+	hdr, err := rp.Start(resp)
+	if err != nil {
+		return false
+	}
+	got, err := rp.AllQuestions()
+	if err != nil {
+		return false
+	}
+	if len(got) == 0 {
+		return hdr.RCode != dnsmessage.RCodeSuccess && binary.BigEndian.Uint16(resp[6:8]) == 0
+	}
+	return len(got) == 1 && got[0].Type == want[0].Type && got[0].Class == want[0].Class &&
+		SameName(got[0].Name, want[0].Name)
+}
+
+// SameName compares two DNS names, folding ASCII letters only.
+func SameName(a, b dnsmessage.Name) bool {
+	if a.Length != b.Length {
+		return false
+	}
+	for i := range int(a.Length) {
+		if lowerASCII(a.Data[i]) != lowerASCII(b.Data[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
 }
 
 // healthOrder returns backends with those in backoff moved to the end.
@@ -245,6 +417,7 @@ func (m *Manager) newBackend(raw string) (Backend, error) {
 	}
 	backend := NewUDPBackend(ep.Addr, dialer, m.logf)
 	backend.mode = string(ep.Mode)
+	backend.validate = m.opts.ValidateReplies
 	if ep.Explicit && ep.Mode == DialTailnet {
 		backend.label = "tailnet://" + ep.Addr
 	}
@@ -346,6 +519,8 @@ type UDPBackend struct {
 	timeout   time.Duration
 	dnsDialer DNSDialer
 	logf      func(format string, args ...any)
+	// validate requires a matching question and skips mismatched datagrams.
+	validate bool
 }
 
 // NewUDPBackend creates a new DNS backend
@@ -482,7 +657,7 @@ func (b *UDPBackend) queryTCP(ctx context.Context, d DNSDialer, query []byte) ([
 	if _, err := readFull(conn, resp); err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-	if !validDNSResponse(query, resp) {
+	if !b.accepts(query, resp) {
 		return nil, fmt.Errorf("tcp response from %s does not match the query", b.server)
 	}
 	return resp, nil
@@ -507,6 +682,20 @@ func (b *UDPBackend) queryUDP(ctx context.Context, d DNSDialer, query []byte) ([
 	bufp := udpBufPool.Get().(*[]byte)
 	buf := *bufp
 	defer udpBufPool.Put(bufp)
+	if b.validate {
+		// A datagram that does not answer this query is dropped, and the
+		// read goes on until the deadline.
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return nil, fmt.Errorf("read response: %w", err)
+			}
+			if b.accepts(query, buf[:n]) {
+				return append([]byte(nil), buf[:n]...), nil
+			}
+			b.logf("[v] ignoring udp response from %s that does not match the query", b.server)
+		}
+	}
 	n, err := conn.Read(buf)
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
@@ -578,6 +767,13 @@ func applyDeadline(ctx context.Context, conn net.Conn) error {
 
 func udpTruncated(raw []byte) bool {
 	return len(raw) >= 12 && raw[2]&0x02 != 0
+}
+
+func (b *UDPBackend) accepts(query, resp []byte) bool {
+	if !validDNSResponse(query, resp) {
+		return false
+	}
+	return !b.validate || QuestionMatches(query, resp)
 }
 
 func validDNSResponse(query, resp []byte) bool {

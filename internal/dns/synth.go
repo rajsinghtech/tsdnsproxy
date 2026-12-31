@@ -200,3 +200,8 @@ func refusedResponse(query *dnsmessage.Message) ([]byte, error) {
 	}
 	return resp.Pack()
 }
+
+// inTailnetRange reports whether ip is in the ranges tailnet nodes use.
+func inTailnetRange(ip netip.Addr) bool {
+	return tsaddr.IsTailscaleIP(ip)
+}
